@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronRight,
+  Container,
+  FileCode2,
   FolderGit2,
+  GitBranch,
   Moon,
   Plus,
+  ScrollText,
+  Server,
   Shield,
+  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { api } from './api';
@@ -20,6 +27,18 @@ import type { RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
 
 type ActiveTab = 'platforms' | 'sync' | 'docker' | 'files' | 'logs';
 type SyncSubView = 'operations' | 'ideas';
+
+const NAV_ITEMS: ReadonlyArray<{
+  key: ActiveTab;
+  label: string;
+  icon: typeof ShieldCheck;
+}> = [
+  { key: 'platforms', label: 'Plateformes', icon: ShieldCheck },
+  { key: 'sync', label: 'Git Sync', icon: GitBranch },
+  { key: 'docker', label: 'Docker', icon: Container },
+  { key: 'files', label: 'Fichiers', icon: FileCode2 },
+  { key: 'logs', label: 'Journal', icon: ScrollText },
+];
 
 export default function App() {
   const [repos, setRepos] = useState<RepoStatusDetail[]>([]);
@@ -95,13 +114,20 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#06090F] dark:text-slate-100">
-      {/* Left Sidebar (260px) */}
-      <aside className="hidden md:flex w-[260px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
-        <div className="h-14 px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-2.5">
-          <Shield className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            SecOps &amp; Git Sync
-          </span>
+      {/* Left Sidebar (260px, sticky on desktop) */}
+      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen w-[260px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
+        <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-3">
+          <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-600 dark:text-cyan-400 shrink-0">
+            <Shield className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
+              SecOps &amp; Git Sync
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+              Console Déploiement
+            </div>
+          </div>
         </div>
 
         <div className="p-4 flex-1 overflow-y-auto space-y-4">
@@ -112,7 +138,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAddModalOpen(true)}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:underline whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Ajouter
@@ -122,6 +148,12 @@ export default function App() {
           <div className="space-y-1.5">
             {repos.map((item) => {
               const isSelected = activeRepo?.repo.id === item.repo.id;
+              const stateTone =
+                item.stateLabel === 'Synchronisé'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : item.stateLabel === 'Conflit' || item.stateLabel === 'Divergence'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-amber-600 dark:text-amber-400';
               return (
                 <button
                   key={item.repo.id}
@@ -129,8 +161,8 @@ export default function App() {
                   onClick={() => setSelectedId(item.repo.id)}
                   className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
                     isSelected
-                      ? 'border-cyan-500/40 bg-cyan-50 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
-                      : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                      ? 'border-cyan-500/40 bg-cyan-50/80 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
+                      : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -142,7 +174,7 @@ export default function App() {
                     <span aria-hidden="true">·</span>
                     <span>+{item.ahead}/-{item.behind}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{item.stateLabel}</span>
+                    <span className={stateTone}>{item.stateLabel}</span>
                   </div>
                 </button>
               );
@@ -157,9 +189,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setDarkMode((d) => !d)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
           >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
             {darkMode ? 'Clair' : 'Sombre'}
           </button>
         </div>
@@ -167,58 +199,128 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Zone 1 (Breadcrumb) — Zone 2 (5 single-line links) — Zone 3 (1 primary CTA) */}
-        <header className="h-14 px-6 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] flex items-center justify-between gap-8">
-          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[240px]">
-            {activeRepo ? `Serveur / ${activeRepo.repo.name}` : 'SecOps & Git Sync'}
-          </div>
+        {/* Top Bar Contract: Zone 1 (Breadcrumb) — Zone 2 (5 single-line icon+label links) — Zone 3 (1 primary CTA) */}
+        <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800/90 bg-white/95 dark:bg-[#0C121D]/95 backdrop-blur-md">
+          <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
+            {/* Zone 1: Context Breadcrumb */}
+            <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+              <div className="md:hidden flex items-center justify-center w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-600 dark:text-cyan-400 shrink-0">
+                <Shield className="w-4 h-4" />
+              </div>
+              <div className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
+                <span className="hidden sm:inline">Serveur</span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0" />
+                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[150px] sm:max-w-[200px]">
+                  {activeRepo ? activeRepo.repo.name : 'SecOps & Git Sync'}
+                </span>
+              </div>
+            </div>
 
-          <nav className="flex items-center gap-6 overflow-x-auto">
-            {(
-              [
-                ['platforms', 'Plateformes'],
-                ['sync', 'Git Sync'],
-                ['docker', 'Docker'],
-                ['files', 'Fichiers'],
-                ['logs', 'Journal'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                className={`text-sm font-medium whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                  activeTab === key
-                    ? 'border-cyan-500 text-slate-900 dark:text-slate-100'
-                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="shrink-0">
-            <button
-              type="button"
-              disabled={!activeRepo || busyAction !== null}
-              onClick={() =>
-                activeRepo &&
-                runAction('sync', async () => {
-                  const res = await api.sync(activeRepo.repo.id);
-                  return res.message;
-                })
-              }
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            {/* Zone 2: Primary Navigation with Icons (Desktop) */}
+            <nav
+              aria-label="Navigation principale"
+              className="hidden lg:flex items-center gap-1 h-16"
             >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              {busyAction === 'sync' ? 'Sync en cours...' : 'Synchroniser'}
-            </button>
+              {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+                const isActive = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setActiveTab(key)}
+                    className={`relative h-full inline-flex items-center px-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isActive
+                        ? 'text-cyan-600 dark:text-cyan-400'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors ${
+                        isActive
+                          ? 'bg-cyan-50 dark:bg-cyan-500/10'
+                          : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
+                    </span>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-3 bottom-0 h-0.5 bg-cyan-500 rounded-t-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: Quick Mobile Theme Toggle + Primary CTA */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDarkMode((d) => !d)}
+                aria-label={darkMode ? 'Passer en thème clair' : 'Passer en thème sombre'}
+                className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeRepo || busyAction !== null}
+                onClick={() =>
+                  activeRepo &&
+                  runAction('sync', async () => {
+                    const res = await api.sync(activeRepo.repo.id);
+                    return res.message;
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeftRight
+                  className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
+                />
+                <span>{busyAction === 'sync' ? 'Sync en cours...' : 'Synchroniser'}</span>
+              </button>
+            </div>
           </div>
+
+          {/* Responsive Nav Strip for Tablet / Mobile */}
+          <nav
+            aria-label="Navigation tablette et mobile"
+            className="lg:hidden px-4 sm:px-6 border-t border-slate-200 dark:border-slate-800/80 flex items-center gap-1 overflow-x-auto"
+          >
+            {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+              const isActive = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setActiveTab(key)}
+                  className={`relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'text-cyan-600 dark:text-cyan-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-2 bottom-0 h-0.5 bg-cyan-500"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
         {/* Mobile Repo Bar */}
-        <div className="md:hidden px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] flex items-center justify-between gap-2">
+        <div className="md:hidden px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] flex items-center justify-between gap-2">
           <select
             value={selectedId}
             onChange={(e) => setSelectedId(e.target.value)}
@@ -233,9 +335,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
-            className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 whitespace-nowrap cursor-pointer"
           >
-            + Ajouter
+            <Plus className="w-3.5 h-3.5" />
+            Ajouter
           </button>
         </div>
 

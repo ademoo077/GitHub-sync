@@ -1,236 +1,218 @@
 <!-- ======================================================================= -->
-<!--   HEZIL ADEM YAHIA (ademoo077) — MAX ANIMATED GITHUB PROFILE README     -->
+<!--   SECOPS & GIT SYNC CONSOLE — PROJET FULL-STACK DEVSECOPS & RÉSEAU     -->
 <!-- ======================================================================= -->
 
 <p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d1117,45:00e5ff,100:7c3aed&height=240&section=header&text=Hezil%20Adem%20Yahia&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Cyber%20Security%20%E2%80%A2%20Web%20Development%20%E2%80%A2%20Network%20Architecture&descSize=16&descAlignY=58&animation=twinkling" width="100%" alt="Hezil Adem Yahia Animated Hero Banner" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:06090F,45:06B6D4,100:1E3A8A&height=230&section=header&text=SecOps%20%26%20Git%20Sync&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Synchronisation%20Bidirectionnelle%20%E2%80%A2%20Docker%20%26%20R%C3%A9seau%20%E2%80%A2%20Posture%20S%C3%A9curit%C3%A9&descSize=15&descAlignY=58&animation=twinkling" width="100%" alt="Bannière animée SecOps & Git Sync" />
 </p>
 
-<!-- Primary Animated Terminal Typing Banner -->
+<!-- Terminal Typing Hero -->
 <p align="center">
-  <a href="https://github.com/ademoo077">
-    <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=23&duration=2500&pause=800&color=00E5FF&center=true&vCenter=true&width=780&height=52&lines=root%40ademoo077%3A~%23+whoami+%E2%86%92+Hezil+Adem+Yahia;%F0%9F%9B%A1%EF%B8%8F+Cyber+Security+Expert+%26+Penetration+Tester;%F0%9F%8C%90+Network+Architecture+%26+Zero-Trust+Systems;%E2%9A%A1+Full-Stack+Web+%26+Cross-Platform+Developer;%F0%9F%94%90+Threat+Detection+%E2%80%A2+Incident+Response+%E2%80%A2+Defense" alt="Animated Terminal Typing Banner" />
-  </a>
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=21&duration=2600&pause=900&color=06B6D4&center=true&vCenter=true&width=820&height=48&lines=%F0%9F%9B%A1%EF%B8%8F+Supervision+HTTP%2C+TLS+%26+En-t%C3%AAtes+de+s%C3%A9curit%C3%A9+en+direct;%F0%9F%94%84+Synchronisation+Git+Bidirectionnelle+Serveur+%E2%86%94+GitHub;%F0%9F%90%B3+D%C3%A9tection+Docker+%26+Topologie+R%C3%A9seau+Connect%C3%A9e+SVG;%F0%9F%94%92+Audit+de+Durcissement+%26+Rem%C3%A9diation+en+1+Clic" alt="Terminal Typing Banner" />
 </p>
 
-<!-- Secondary Animated Live Status Ticker -->
+<!-- Live Security Status Ticker -->
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=15&duration=2200&pause=600&color=00FF9D&center=true&vCenter=true&width=720&height=32&lines=%5B+%E2%9A%A1+STATUS%3A+ONLINE+%5D+%E2%80%A2+BUILDING+RESILIENT+SYSTEMS;%5B+%F0%9F%9B%A1%EF%B8%8F+DEFENSE%3A+ACTIVE+%5D+%E2%80%A2+THREAT+HUNTING+%26+HARDENING;%5B+%F0%9F%9A%80+STACK%3A+FULL-STACK+%5D+%E2%80%A2+WEB+%2B+MOBILE+%2B+NETWORK+INFRA" alt="Live System Status Ticker" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=14&duration=2200&pause=700&color=10B981&center=true&vCenter=true&width=760&height=30&lines=ZERO-SHELL+EXECUTION+%E2%80%A2+SSRF+GUARDED+%E2%80%A2+HMAC-SHA256+WEBHOOKS+%E2%80%A2+ROLLBACK+TAGS" alt="Status Ticker" />
 </p>
 
-<!-- Live Profile Counter & Domain Badges -->
+<!-- Badges Stack -->
 <p align="center">
-  <img src="https://komarev.com/ghpvc/?username=ademoo077&color=00e5ff&style=for-the-badge&label=PROFILE+VIEWS" alt="Profile Views" />
-  <img src="https://img.shields.io/badge/Cyber_Security-Expert-0d1117?style=for-the-badge&logo=kalilinux&logoColor=00E5FF&labelColor=00E5FF&color=0d1117" alt="Cyber Security" />
-  <img src="https://img.shields.io/badge/Network-Architecture-0d1117?style=for-the-badge&logo=cisco&logoColor=7C3AED&labelColor=7C3AED&color=0d1117" alt="Network Architecture" />
-  <img src="https://img.shields.io/badge/Full_Stack-Web_%26_Mobile-0d1117?style=for-the-badge&logo=react&logoColor=38BDF8&labelColor=38BDF8&color=0d1117" alt="Full Stack Developer" />
+  <img src="https://img.shields.io/badge/TypeScript-7.0-0C121D?style=for-the-badge&logo=typescript&logoColor=06B6D4&labelColor=06B6D4&color=0C121D" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/React-19-0C121D?style=for-the-badge&logo=react&logoColor=38BDF8&labelColor=0C121D&color=0C121D" alt="React 19" />
+  <img src="https://img.shields.io/badge/Express-5-0C121D?style=for-the-badge&logo=express&logoColor=10B981&labelColor=0C121D&color=0C121D" alt="Express 5" />
+  <img src="https://img.shields.io/badge/Vite-8-0C121D?style=for-the-badge&logo=vite&logoColor=A78BFA&labelColor=0C121D&color=0C121D" alt="Vite 8" />
+  <img src="https://img.shields.io/badge/Tailwind_CSS-v4-0C121D?style=for-the-badge&logo=tailwindcss&logoColor=06B6D4&labelColor=0C121D&color=0C121D" alt="Tailwind CSS v4" />
+  <img src="https://img.shields.io/badge/Docker-Ready-0C121D?style=for-the-badge&logo=docker&logoColor=06B6D4&labelColor=0C121D&color=0C121D" alt="Docker Ready" />
 </p>
 
 <!-- Animated Neon Laser Divider -->
 <p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="100%" alt="Animated Neon Divider" />
+  <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="100%" alt="Séparateur néon animé" />
 </p>
 
-<!-- Animated Section Header: About Me -->
+## ⚡ Vue d’ensemble
+
+**SecOps & Git Sync** est une console unifiée d’exploitation et de sécurité conçue pour les responsables déploiement, sécurité des plateformes et architecture réseau. Elle rassemble dans une interface cybersécurité sombre haute lisibilité :
+
+- 🌐 **Supervision des plateformes hébergées** (disponibilité HTTP, latence, certificats TLS et 6 en-têtes défensifs).
+- 🔄 **Gestionnaire de synchronisation Git bidirectionnelle** entre votre serveur déployé et GitHub, avec filet de sécurité par snapshots.
+- 🐳 **Contrôle Docker & Topologie réseau connectée** auto-détectée (Socket Engine, CLI ou fallback `docker-compose.yml`).
+- 🛡️ **Audit de durcissement automatisé** avec remédiation en un clic sur les dépôts et services Compose.
+
+---
+
+<!-- Animated Section Header -->
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=20&duration=3000&pause=1500&color=38BDF8&center=true&vCenter=true&width=640&height=38&lines=%E2%9A%A1+ABOUT+ME+%26+SECURITY+DOSSIER" alt="About Me Header" />
-</p>
-
-<table>
-  <tr>
-    <td width="40%" align="center">
-      <img src="https://media.giphy.com/media/qgQUggAC3Pfv687qPC/giphy.gif" width="100%" alt="Animated Coding Workspace" />
-      <br />
-      <img src="https://developers.giphy.com/branch/master/static/api-512d36c09662682717108a38bbb5c57d.gif" width="100%" alt="Animated Cyber Terminal" />
-    </td>
-    <td width="60%" valign="top">
-      <p>
-        Hi 👋, I'm <strong>Hezil Adem Yahia</strong> — an expert in <strong>Cyber Security</strong>, <strong>Web Development</strong>, and <strong>Network Architecture</strong>.
-      </p>
-      <p>
-        With a solid foundation in network architecture and cybersecurity, I specialize in engineering <strong>secure, resilient systems</strong> that safeguard organizations against evolving digital threats.
-      </p>
-      <ul>
-        <li>🛡️ <strong>Offensive &amp; Defensive Security:</strong> Penetration testing, vulnerability discovery, threat detection, and rapid incident response</li>
-        <li>🌐 <strong>Network Architecture:</strong> High-availability, segmented, zero-trust infrastructure built for resilience</li>
-        <li>💻 <strong>Full-Stack &amp; Mobile Engineering:</strong> Hardened APIs, scalable backends, and modern web &amp; mobile interfaces</li>
-      </ul>
-      <details>
-        <summary><strong>🔍 Open Interactive Security Dossier (whoami --verbose)</strong></summary>
-        <br />
-        <ul>
-          <li>🎯 <strong>Primary Focus:</strong> Resilient Security Frameworks, Threat Detection &amp; Defense-in-Depth</li>
-          <li>⚙️ <strong>System Languages:</strong> C, C++, Java, JavaScript, Dart</li>
-          <li>🧩 <strong>App &amp; Web Ecosystem:</strong> React, React Native, Flutter, Node.js, Express, Laravel</li>
-          <li>🗄️ <strong>Data Engines:</strong> MySQL, PostgreSQL</li>
-        </ul>
-      </details>
-    </td>
-  </tr>
-</table>
-
-```yaml
-# root@ademoo077:~# cat /etc/ademoo077/profile.yml
-identity:
-  name: "Hezil Adem Yahia"
-  handle: "@ademoo077"
-  clearance: "Cyber Security • Web Development • Network Architecture"
-
-capabilities:
-  security: ["Penetration Testing", "Threat Detection", "Incident Response", "Security Hardening"]
-  network:  ["Zero-Trust Architecture", "Traffic Segmentation", "Resilient Topologies"]
-  software: ["Full-Stack Web Apps", "Cross-Platform Mobile", "REST APIs & SQL Systems"]
-```
-
-<!-- Animated Pulse Divider -->
-<p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Animated Pulse Divider" />
-</p>
-
-<!-- Animated Section Header: Core Pillars -->
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=20&duration=3000&pause=1500&color=A78BFA&center=true&vCenter=true&width=640&height=38&lines=%F0%9F%8E%AF+CORE+ENGINEERING+PILLARS" alt="Core Pillars Header" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=19&duration=3000&pause=1400&color=06B6D4&center=true&vCenter=true&width=640&height=36&lines=%F0%9F%A7%A9+MODULES+ET+CAPACIT%C3%89S+PRINCIPALES" alt="Modules principaux" />
 </p>
 
 <table width="100%">
   <tr>
-    <td width="33%" align="center" valign="top">
-      <h3>🛡️ Cyber Security</h3>
-      <p>Penetration testing, threat detection, incident response, and resilient security frameworks for modern organizations.</p>
+    <td width="50%" valign="top">
+      <h3>🛡️ 1. Plateformes &amp; Sécurité</h3>
+      <ul>
+        <li><strong>Sondes HTTP &amp; TLS en direct :</strong> mesure de latence, code HTTP, protocole (<code>TLSv1.3</code>), émetteur et jours restants avant expiration.</li>
+        <li><strong>Inspecteur d’en-têtes défensifs :</strong> contrôle de <code>Strict-Transport-Security</code>, <code>Content-Security-Policy</code>, <code>X-Content-Type-Options</code>, <code>X-Frame-Options</code>, <code>Referrer-Policy</code> et <code>Permissions-Policy</code>.</li>
+        <li><strong>Télémétrie hôte :</strong> charge CPU (1m), cœurs, mémoire utilisée et uptime serveur en temps réel.</li>
+        <li><strong>Audit &amp; Remédiation 1-clic :</strong> durcissement <code>.gitignore</code>, génération de <code>SECURITY.md</code> et isolation réseau des bases de données Docker (<code>internal: true</code>).</li>
+      </ul>
     </td>
-    <td width="33%" align="center" valign="top">
-      <h3>🌐 Network Architecture</h3>
-      <p>Fault-tolerant topologies, zero-trust segmentation, protocol hardening, and defense-in-depth infrastructure.</p>
+    <td width="50%" valign="top">
+      <h3>🔄 2. Git Sync Bidirectionnel</h3>
+      <ul>
+        <li><strong>Flux 2 sens :</strong> <em>GitHub → Serveur</em>, <em>Serveur → GitHub</em> ou synchronisation complète en un clic.</li>
+        <li><strong>Stratégies anti-conflits :</strong> <code>rebase-autostash</code>, <code>merge</code>, <code>ff-only</code> et résolution guidée (<code>Garder Serveur</code> / <code>Garder GitHub</code>).</li>
+        <li><strong>Snapshots &amp; Rollback :</strong> création automatique de tags <code>backup/pre-sync-*</code> avant chaque mise à jour entrante.</li>
+        <li><strong>6 Workflows automatisés :</strong> branche tampon PR, chemins protégés, webhooks HMAC-SHA256, hooks post-pull (<code>npm install</code> / <code>build</code>) et détection de dérive.</li>
+      </ul>
     </td>
-    <td width="33%" align="center" valign="top">
-      <h3>⚡ Web &amp; Mobile</h3>
-      <p>End-to-end development with React, React Native, Flutter, Node.js, Express, Laravel, MySQL, and PostgreSQL.</p>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🐳 3. Docker &amp; Architecture Réseau</h3>
+      <ul>
+        <li><strong>Détection multi-couches :</strong> connexion directe via <code>/var/run/docker.sock</code>, repli sur Docker CLI, ou analyse automatique des <code>docker-compose.yml</code> et interfaces réseau hôtes.</li>
+        <li><strong>Topologie interactive SVG :</strong> visualisation connectée <em>Serveur Hôte → Bridges / Réseaux isolés → Conteneurs &amp; Ports</em>.</li>
+        <li><strong>Contrôle direct :</strong> démarrage, arrêt, redémarrage, lecture des logs et liaison <strong>Auto-restart</strong> après un Pull/Sync.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📝 4. Éditeur, Diff &amp; Journal d’Audit</h3>
+      <ul>
+        <li><strong>Explorateur &amp; Éditeur serveur :</strong> création et modification directe de fichiers dans les espaces déployés.</li>
+        <li><strong>Différence Git colorisée :</strong> inspection ligne par ligne avant de pousser vers GitHub.</li>
+        <li><strong>Journal d’audit complet :</strong> traçabilité horodatée avec recherche par message/hash et filtres par direction (Pull, Push, 2 Sens, Webhooks).</li>
+      </ul>
     </td>
   </tr>
 </table>
 
 <!-- Animated Pulse Divider -->
 <p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Animated Pulse Divider" />
+  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Séparateur animé" />
 </p>
 
-<!-- Animated Section Header: Tech Arsenal -->
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=20&duration=3000&pause=1200&color=00E5FF&center=true&vCenter=true&width=680&height=38&lines=%F0%9F%9B%A0%EF%B8%8F+TECH+ARSENAL+%26+ENGINEERING+STACK" alt="Tech Arsenal Header" />
-</p>
+## 🗺️ Architecture Technique
 
+```mermaid
+flowchart LR
+    UI["Console React 19 + Tailwind v4<br/>(Thème Cybersécurité Obsidienne)"] -->|REST / JSON| API["Serveur Express 5 (server.ts)<br/>Port 3000"]
+
+    API --> GIT["gitService.ts<br/>Git CLI sans shell (execFile)"]
+    API --> DOC["dockerService.ts<br/>Socket Unix / CLI / Compose"]
+    API --> SEC["securityService.ts<br/>Sondes TLS/HTTP & Audit"]
+
+    GIT <-->|HTTPS + PAT en mémoire| GH["Dépôts GitHub & Webhooks<br/>(Signature HMAC-SHA256)"]
+    GIT --> WS["Espaces confinés<br/>.git-sync-workspaces/"]
+    DOC --> ENG["Docker Engine & Réseaux"]
+    SEC -->|Anti-SSRF strict| EXT["Plateformes Publiques Déployées"]
+```
+
+<!-- Animated Section Header -->
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=14&duration=3200&pause=1000&color=94A3B8&center=true&vCenter=true&width=660&height=30&lines=Systems+Languages+%E2%80%A2+Web+%26+Mobile+%E2%80%A2+Backend+%26+SQL+%E2%80%A2+Design+%26+DevTools" alt="Stack Subtitle" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=19&duration=3000&pause=1400&color=10B981&center=true&vCenter=true&width=640&height=36&lines=%F0%9F%9B%A0%EF%B8%8F+STACK+LOGICIELLE+%26+OUTILLAGE" alt="Stack logicielle" />
 </p>
 
 <p align="center">
   <a href="https://skillicons.dev">
-    <img src="https://skillicons.dev/icons?i=c,cpp,java,js,dart,html,css,bootstrap,react,nodejs&perline=10&theme=dark" alt="Languages and Frontend Stack" />
+    <img src="https://skillicons.dev/icons?i=ts,react,vite,tailwind,nodejs,express,git,docker,linux&perline=9&theme=dark" alt="Icônes Stack" />
   </a>
-</p>
-
-<p align="center">
-  <a href="https://skillicons.dev">
-    <img src="https://skillicons.dev/icons?i=express,flutter,laravel,mysql,postgres,git,postman,figma&perline=8&theme=dark" alt="Backend, Databases and Tools Stack" />
-  </a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/C-00599C?style=flat-square&logo=c&logoColor=white" alt="C" />
-  <img src="https://img.shields.io/badge/C%2B%2B-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++" />
-  <img src="https://img.shields.io/badge/Java-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java" />
-  <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black" alt="JavaScript" />
-  <img src="https://img.shields.io/badge/Dart-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart" />
-  <img src="https://img.shields.io/badge/HTML5-E34F26?style=flat-square&logo=html5&logoColor=white" alt="HTML5" />
-  <img src="https://img.shields.io/badge/CSS3-1572B6?style=flat-square&logo=css3&logoColor=white" alt="CSS3" />
-  <img src="https://img.shields.io/badge/Bootstrap-7952B3?style=flat-square&logo=bootstrap&logoColor=white" alt="Bootstrap" />
-  <img src="https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB" alt="React" />
-  <img src="https://img.shields.io/badge/React_Native-20232A?style=flat-square&logo=react&logoColor=61DAFB" alt="React Native" />
-  <img src="https://img.shields.io/badge/Flutter-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" />
-  <img src="https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js" />
-  <img src="https://img.shields.io/badge/Express.js-000000?style=flat-square&logo=express&logoColor=white" alt="Express.js" />
-  <img src="https://img.shields.io/badge/Laravel-FF2D20?style=flat-square&logo=laravel&logoColor=white" alt="Laravel" />
-  <img src="https://img.shields.io/badge/MySQL-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL" />
-  <img src="https://img.shields.io/badge/PostgreSQL-316192?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" />
-  <img src="https://img.shields.io/badge/Git-F05032?style=flat-square&logo=git&logoColor=white" alt="Git" />
-  <img src="https://img.shields.io/badge/Postman-FF6C37?style=flat-square&logo=postman&logoColor=white" alt="Postman" />
-  <img src="https://img.shields.io/badge/Figma-F24E1E?style=flat-square&logo=figma&logoColor=white" alt="Figma" />
-</p>
-
-<!-- Animated Neon Laser Divider -->
-<p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="100%" alt="Animated Neon Divider" />
-</p>
-
-<!-- Animated Section Header: Live GitHub Telemetry -->
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=20&duration=3000&pause=1400&color=00FF9D&center=true&vCenter=true&width=680&height=38&lines=%F0%9F%93%8A+LIVE+GITHUB+TELEMETRY+%26+ANALYTICS" alt="Telemetry Header" />
-</p>
-
-<p align="center">
-  <img src="https://github-profile-summary-cards.vercel.app/api/cards/profile-details?username=ademoo077&theme=tokyonight" width="96%" alt="GitHub Profile Details" />
-</p>
-
-<p align="center">
-  <img src="https://github-profile-summary-cards.vercel.app/api/cards/stats?username=ademoo077&theme=tokyonight" width="47%" alt="GitHub Summary Stats" />
-  <img src="https://github-profile-summary-cards.vercel.app/api/cards/repos-per-language?username=ademoo077&theme=tokyonight" width="47%" alt="Repos Per Language" />
-</p>
-
-<p align="center">
-  <img src="https://streak-stats.demolab.com/?user=ademoo077&theme=tokyonight&hide_border=true&ring=00E5FF&fire=7C3AED&currStreakLabel=00E5FF" width="52%" alt="GitHub Streak Stats" />
-  <img src="https://github-profile-summary-cards.vercel.app/api/cards/productive-time?username=ademoo077&theme=tokyonight" width="44%" alt="Productive Time" />
 </p>
 
 <!-- Animated Pulse Divider -->
 <p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Animated Pulse Divider" />
+  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Séparateur animé" />
 </p>
 
-<!-- Animated Section Header: Contribution Snake -->
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=20&duration=3000&pause=1400&color=38BDF8&center=true&vCenter=true&width=640&height=38&lines=%F0%9F%90%8D+CONTRIBUTION+GRID+SNAKE+ANIMATION" alt="Contribution Snake Header" />
-</p>
+## 🚀 Installation & Démarrage Rapide
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MohaElbadry/MohaElbadry/output/github-contribution-grid-snake-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/MohaElbadry/MohaElbadry/output/github-contribution-grid-snake.svg" />
-    <img alt="GitHub Contribution Grid Snake Animation" src="https://raw.githubusercontent.com/MohaElbadry/MohaElbadry/output/github-contribution-grid-snake-dark.svg" width="100%" />
-  </picture>
-</p>
+### Prérequis
+- **Node.js** `>= 20` et **npm**
+- **Git** installé sur le serveur hôte
+- *(Optionnel en production)* Accès à `/var/run/docker.sock` ou au CLI `docker` pour le pilotage en direct des conteneurs
 
-<!-- Animated Section Header: Mindset & Quote -->
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=18&duration=3000&pause=1400&color=A78BFA&center=true&vCenter=true&width=640&height=34&lines=%F0%9F%92%AC+ENGINEERING+MINDSET" alt="Mindset Header" />
-</p>
+### 1. Installer les dépendances
 
-<p align="center">
-  <img src="https://quotes-github-readme.vercel.app/api?type=horizontal&theme=tokyonight" alt="Developer Quote" />
-</p>
+```bash
+npm install
+```
 
-<!-- Animated Pulse Divider -->
-<p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Animated Pulse Divider" />
-</p>
+### 2. Configurer les variables d’environnement
 
-<!-- Animated Connect Callout -->
-<p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284158-e840e285-664b-44d7-b79b-e264b5e54825.gif" width="120" alt="Animated Connect" />
-</p>
+Créez un fichier `.env` à partir de `.env.example` :
+
+```env
+PORT=3000
+GITHUB_TOKEN=
+GITHUB_WEBHOOK_SECRET=
+```
+
+### 3. Lancer en développement ou en production
+
+```bash
+# Mode développement (Express + Vite sur le port 3000)
+npm run dev
+
+# Vérification TypeScript & Build de production
+npm run lint
+npm run build
+
+# Démarrage serveur en production
+NODE_ENV=production npm start
+```
+
+> **Astuce serveur Docker :** si vous déployez cette console dans un conteneur pour superviser l’hôte, montez `-v /var/run/docker.sock:/var/run/docker.sock` afin d’activer la détection temps réel des conteneurs et bridges Docker.
+
+---
+
+<details>
+<summary><strong>📡 Référence complète des endpoints API REST (cliquer pour déplier)</strong></summary>
+
+<br />
+
+| Domaine | Méthode & Route | Description |
+| :--- | :--- | :--- |
+| **Santé** | `GET /api/health` | Vérification de disponibilité du serveur |
+| **Plateformes** | `GET /api/platforms` | Liste les URLs supervisées et leur dernière sonde |
+| **Plateformes** | `POST /api/platforms` | Ajoute une URL publique (protection anti-SSRF) et lance une sonde |
+| **Plateformes** | `POST /api/platforms/:id/probe` | Relance l’inspection HTTP, latence, TLS et en-têtes |
+| **Plateformes** | `DELETE /api/platforms/:id` | Retire une plateforme de la supervision |
+| **Sécurité** | `GET /api/security/audit` | Télémétrie hôte + audit des dépôts et fichiers Compose |
+| **Sécurité** | `POST /api/security/remediate` | Applique une correction (`harden-gitignore`, `add-security-policy`, `isolate-compose-db`) |
+| **Git Sync** | `GET /api/repos` · `POST /api/repos` · `DELETE /api/repos/:id` | Gestion des dépôts connectés et Sandbox |
+| **Git Sync** | `POST /api/repos/:id/fetch` · `pull` · `push` · `sync` | Opérations Git unidirectionnelles et bidirectionnelles |
+| **Git Sync** | `POST /api/repos/:id/conflicts/resolve` · `rollback` | Résolution de conflits et restauration de snapshot |
+| **Git Sync** | `PATCH /api/repos/:id/policy` | Mise à jour stratégie, branche tampon, hooks et conteneurs liés |
+| **Fichiers** | `GET /api/repos/:id/files` · `file` · `diff` · `POST files` | Lecture, édition et diff des fichiers serveur |
+| **Docker** | `GET /api/docker/overview` · `logs` | Topologie réseau, interfaces hôte et historique Docker |
+| **Docker** | `POST /api/docker/containers/:id/:action` · `GET logs` | `restart` / `start` / `stop` et logs conteneur |
+| **Webhooks** | `POST /api/webhook/github` | Synchronisation automatique vérifiée par HMAC-SHA256 |
+| **Audit** | `GET /api/logs` | Journal consolidé des synchronisations |
+
+</details>
+
+<details>
+<summary><strong>🔐 Garanties de sécurité intégrées par conception</strong></summary>
+
+<br />
+
+1. **Protection SSRF sur les sondes HTTP/TLS :** rejet strict des adresses locales (`localhost`, `127.0.0.0/8`, `::1`), réseaux privés (`10/8`, `172.16/12`, `192.168/16`, IPv6 `fc00::/7`/`fe80::/10`), métadonnées cloud (`169.254.169.254`) et validation de chaque saut de redirection.
+2. **Exécution sans interpréteur shell :** toutes les commandes `git`, `npm` et `docker` utilisent `execFile` avec tableaux d’arguments stricts (`shell: false`).
+3. **Confinement des chemins :** toute lecture, écriture ou remédiation est vérifiée contre les traversées de répertoires et confinée dans `.git-sync-workspaces/`.
+4. **Confidentialité des secrets :** les jetons GitHub (PAT) restent uniquement en mémoire serveur pour la session et ne sont jamais écrits sur disque ni renvoyés dans les réponses API.
+5. **Webhooks authentifiés :** vérification cryptographique en temps constant (`crypto.timingSafeEqual`) sur l’en-tête `X-Hub-Signature-256`.
+
+</details>
+
+---
 
 <p align="center">
   <a href="https://github.com/ademoo077" target="_blank">
-    <img src="https://img.shields.io/badge/GitHub-@ademoo077-181717?style=for-the-badge&logo=github&logoColor=00E5FF" alt="GitHub" />
-  </a>
-  <!-- Replace LinkedIn and Instagram links below with your personal profile URLs -->
-  <a href="https://www.linkedin.com/" target="_blank">
-    <img src="https://img.shields.io/badge/LinkedIn-Hezil_Adem_Yahia-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn" />
-  </a>
-  <a href="https://www.instagram.com/" target="_blank">
-    <img src="https://img.shields.io/badge/Instagram-Connect-E4405F?style=for-the-badge&logo=instagram&logoColor=white" alt="Instagram" />
+    <img src="https://img.shields.io/badge/Maintenu_par-Hezil_Adem_Yahia_(ademoo077)-0C121D?style=for-the-badge&logo=github&logoColor=06B6D4" alt="Maintenu par Hezil Adem Yahia" />
   </a>
 </p>
 
 <p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:7c3aed,50:00e5ff,100:0d1117&height=140&section=footer&text=Stay%20Secure.%20Keep%20Building.&fontSize=21&fontColor=ffffff&fontAlignY=68&animation=fadeIn" width="100%" alt="Animated Footer Wave" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:1E3A8A,50:06B6D4,100:06090F&height=135&section=footer&text=Deploy%20Clean.%20Stay%20Hardened.&fontSize=20&fontColor=ffffff&fontAlignY=68&animation=fadeIn" width="100%" alt="Pied de page animé" />
 </p>
