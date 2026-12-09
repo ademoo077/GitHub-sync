@@ -419,3 +419,140 @@ export interface SlaDashboardSummary {
   dailyTrend: SlaDailyPoint[];
 }
 
+export type StackTemplateId =
+  | 'nextjs-node'
+  | 'laravel-php'
+  | 'python-fastapi'
+  | 'postgres-redis'
+  | 'wordpress-hardened';
+
+export type VaultEnvironment = 'production' | 'staging';
+
+export interface DeployTemplateInfo {
+  id: StackTemplateId;
+  name: string;
+  stackLabel: string;
+  description: string;
+  defaultPort: number;
+  healthPath: string;
+  dbEngine: 'postgres' | 'mysql' | 'none';
+  recommendedCpu: string;
+  recommendedMemoryMb: number;
+  runtimeImage: string;
+}
+
+export interface BlueGreenStep {
+  label: string;
+  status: 'ok' | 'warning' | 'rolled-back';
+  detail: string;
+  timestamp: string;
+}
+
+export interface PlatformDeploymentRecord {
+  id: string;
+  repoId: string;
+  name: string;
+  domain: string;
+  sourceMode: 'template' | 'github';
+  templateId: StackTemplateId | null;
+  environment: VaultEnvironment;
+  nodeId: string;
+  nodeName: string;
+  proxyEngine: 'nginx' | 'traefik';
+  appPort: number;
+  healthPath: string;
+  publicHealthUrl: string | null;
+  activeSlot: 'blue' | 'green';
+  blueVersion: string;
+  greenVersion: string | null;
+  hardened: boolean;
+  cpuLimit: string;
+  memoryLimitMb: number;
+  healthStatus: 'healthy' | 'degraded' | 'rolled-back';
+  lastDeployedAt: string;
+  createdAt: string;
+  proxyRouteId: string | null;
+  backupTargetIds: string[];
+  platformMonitorId: string | null;
+  platformMonitorNote: string;
+  lastSteps: BlueGreenStep[];
+}
+
+export interface RuntimeHardeningReportItem {
+  repoId: string;
+  composeFile: string;
+  score: number;
+  controls: {
+    nonRootUser: boolean;
+    noNewPrivileges: boolean;
+    capDropAll: boolean;
+    internalDbNetwork: boolean;
+    resourceLimits: boolean;
+    safeDockerSocket: boolean;
+  };
+  missingLabels: string[];
+}
+
+export interface VaultEntryView {
+  key: string;
+  maskedValue: string;
+  updatedAt: string;
+  isSensitive: boolean;
+}
+
+export interface SecretLeakFinding {
+  file: string;
+  line: number;
+  rule: string;
+  snippet: string;
+  severity: 'critical' | 'warning';
+}
+
+export interface SecretScanResult {
+  scannedAt: string;
+  clean: boolean;
+  findings: SecretLeakFinding[];
+}
+
+export type NodeRole = 'control-plane' | 'web-edge' | 'database' | 'staging' | 'backup';
+
+export interface ServerNode {
+  id: string;
+  name: string;
+  role: NodeRole;
+  host: string;
+  wireguardIp?: string;
+  sshPort: number;
+  sshUser: string;
+  authMethod: 'ed25519-key' | 'local-host';
+  publicKeyFingerprint?: string;
+  publicKeyText?: string;
+  status: 'online' | 'offline' | 'untested';
+  lastLatencyMs: number | null;
+  lastBanner: string | null;
+  lastCheckedAt: string | null;
+  createdAt: string;
+}
+
+export interface MinioConfigView {
+  configured: boolean;
+  endpointUrl: string;
+  bucket: string;
+  region: string;
+  accessKey: string;
+  hasSecretKey: boolean;
+  autoSyncBackups: boolean;
+  lastTestedAt: string | null;
+  lastTestOk: boolean | null;
+  lastTestMessage: string | null;
+}
+
+export interface MinioSyncLog {
+  id: string;
+  fileName: string;
+  objectKey: string;
+  sizeBytes: number;
+  status: 'success' | 'error';
+  message: string;
+  timestamp: string;
+}

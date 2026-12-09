@@ -75,6 +75,35 @@ import {
   startSlaProber,
   type SlaPeriod,
 } from './server/slaReportService.ts';
+import {
+  applyRuntimeHardening,
+  deployPlatform,
+  inspectRuntimeHardening,
+  listDeployments,
+  listDeployTemplates,
+  removeDeployment,
+  rollbackBlueGreenDeploy,
+  triggerBlueGreenDeploy,
+} from './server/deployPlatformService.ts';
+import {
+  deleteVaultEntry,
+  listVaultEntries,
+  materializeRuntimeEnvFile,
+  revealVaultEntry,
+  scanRepoForLeakedSecrets,
+  setVaultEntry,
+  type VaultEnvironment,
+} from './server/envVaultService.ts';
+import {
+  addServerNode,
+  getMinioOverview,
+  listServerNodes,
+  removeServerNode,
+  saveMinioConfig,
+  syncBackupsToMinio,
+  testMinioConnection,
+  testServerNode,
+} from './server/nodesAndStorageService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -175,7 +204,20 @@ async function startServer() {
   });
 
   app.use(
-    ['/api/repos', '/api/logs', '/api/docker', '/api/platforms', '/api/security', '/api/infra', '/api/backups', '/api/sla'],
+    [
+      '/api/repos',
+      '/api/logs',
+      '/api/docker',
+      '/api/platforms',
+      '/api/security',
+      '/api/infra',
+      '/api/backups',
+      '/api/sla',
+      '/api/deploy',
+      '/api/vault',
+      '/api/nodes',
+      '/api/storage',
+    ],
     requireAuth
   );
 
@@ -643,6 +685,232 @@ async function startServer() {
       res.send(pdfBuf);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Export PDF impossible' });
+    }
+  });
+
+  // Multi-Platform PaaS Deployments, Blue/Green & Runtime Hardening
+  app.get('/api/deploy/templates', (_req, res) => {
+    res.json({ templates: listDeployTemplates() });
+  });
+
+  app.get('/api/deploy/deployments', async (_req, res) => {
+    try {
+      const deployments = await listDeployments();
+      res.json({ deployments });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement déploiements' });
+    }
+  });
+
+  app.post('/api/deploy/provision', async (req, res) => {
+    try {
+      const deployment = await deployPlatform(req.body || {});
+      res.status(201).json({ deployment });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Déploiement impossible' });
+    }
+  });
+
+  app.post('/api/deploy/deployments/:id/blue-green', async (req, res) => {
+    try {
+      const result = await triggerBlueGreenDeploy(req.params.id, {
+        simulateHealthFailure: Boolean(req.body?.simulateHealthFailure),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Bascule Blue/Green échouée' });
+    }
+  });
+
+  app.post('/api/deploy/deployments/:id/rollback', async (req, res) => {
+    try {
+      const deployment = await rollbackBlueGreenDeploy(req.params.id);
+      res.json({ deployment });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Rollback impossible' });
+    }
+  });
+
+  app.delete('/api/deploy/deployments/:id', async (req, res) => {
+    try {
+      await removeDeployment(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  app.get('/api/deploy/hardening', async (_req, res) => {
+    try {
+      const items = await inspectRuntimeHardening();
+      res.json({ items });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur audit conteneurs' });
+    }
+  });
+
+  app.post('/api/deploy/hardening/:repoId/apply', async (req, res) => {
+    try {
+      const result = await applyRuntimeHardening(req.params.repoId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Durcissement impossible' });
+    }
+  });
+
+  // Encrypted .env Vault & Pre-push Secret Leak Scanner
+  const parseVaultEnv = (raw: string): VaultEnvironment =>
+    raw === 'staging' ? 'staging' : 'production';
+
+  app.get('/api/vault/:repoId/:env', async (req, res) => {
+    try {
+      const entries = await listVaultEntries(req.params.repoId, parseVaultEnv(req.params.env));
+      res.json({ entries });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lecture coffre' });
+    }
+  });
+
+  app.put('/api/vault/:repoId/:env', async (req, res) => {
+    try {
+      const { key, value } = req.body || {};
+      if (typeof key !== 'string' || typeof value !== 'string') {
+        res.status(400).json({ error: 'Clé et valeur requises.' });
+        return;
+      }
+      const entries = await setVaultEntry(
+        req.params.repoId,
+        parseVaultEnv(req.params.env),
+        key,
+        value
+      );
+      res.json({ entries });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Enregistrement refusé' });
+    }
+  });
+
+  app.delete('/api/vault/:repoId/:env/:key', async (req, res) => {
+    try {
+      const entries = await deleteVaultEntry(
+        req.params.repoId,
+        parseVaultEnv(req.params.env),
+        req.params.key
+      );
+      res.json({ entries });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  app.post('/api/vault/:repoId/:env/:key/reveal', async (req, res) => {
+    try {
+      const revealed = await revealVaultEntry(
+        req.params.repoId,
+        parseVaultEnv(req.params.env),
+        req.params.key
+      );
+      res.json(revealed);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Variable introuvable' });
+    }
+  });
+
+  app.post('/api/vault/:repoId/:env/materialize', async (req, res) => {
+    try {
+      const result = await materializeRuntimeEnvFile(
+        req.params.repoId,
+        parseVaultEnv(req.params.env)
+      );
+      res.json({
+        ok: true,
+        count: result.count,
+        message: `${result.count} variable(s) injectée(s) pour le démarrage conteneur.`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Génération .env échouée' });
+    }
+  });
+
+  app.post('/api/vault/:repoId/scan-leaks', async (req, res) => {
+    try {
+      const scan = await scanRepoForLeakedSecrets(req.params.repoId);
+      res.json(scan);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Scan impossible' });
+    }
+  });
+
+  // Multi-Server Linux Nodes (SSH Ed25519) & Sovereign MinIO S3 Storage
+  app.get('/api/nodes', async (_req, res) => {
+    try {
+      const nodes = await listServerNodes();
+      res.json({ nodes });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement nœuds' });
+    }
+  });
+
+  app.post('/api/nodes', async (req, res) => {
+    try {
+      const node = await addServerNode(req.body || {});
+      res.status(201).json({ node });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Ajout serveur impossible' });
+    }
+  });
+
+  app.post('/api/nodes/:id/test', async (req, res) => {
+    try {
+      const node = await testServerNode(req.params.id);
+      res.json({ node });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Test SSH échoué' });
+    }
+  });
+
+  app.delete('/api/nodes/:id', async (req, res) => {
+    try {
+      await removeServerNode(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  app.get('/api/storage/minio', async (_req, res) => {
+    try {
+      const overview = await getMinioOverview();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement MinIO' });
+    }
+  });
+
+  app.put('/api/storage/minio', async (req, res) => {
+    try {
+      const config = await saveMinioConfig(req.body || {});
+      res.json({ config });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Configuration MinIO invalide' });
+    }
+  });
+
+  app.post('/api/storage/minio/test', async (_req, res) => {
+    try {
+      const config = await testMinioConnection();
+      res.json({ config });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Test MinIO échoué' });
+    }
+  });
+
+  app.post('/api/storage/minio/sync', async (_req, res) => {
+    try {
+      const result = await syncBackupsToMinio();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Synchronisation MinIO échouée' });
     }
   });
 

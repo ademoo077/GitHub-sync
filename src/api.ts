@@ -5,22 +5,33 @@ import type {
   BackupScheduleFreq,
   BackupTarget,
   BackupTargetType,
+  DeployTemplateInfo,
   DockerActionLog,
   DockerOverview,
   FirewallRule,
   HostedPlatform,
   InfraOverview,
+  MinioConfigView,
+  MinioSyncLog,
+  NodeRole,
+  PlatformDeploymentRecord,
   PostPullAction,
   ProxyConfigTestResult,
   ProxyRouteItem,
   RepoFileEntry,
   RepoStatusDetail,
+  RuntimeHardeningReportItem,
+  SecretScanResult,
   SecurityAuditSummary,
+  ServerNode,
   SlaDashboardSummary,
   SlaPeriod,
+  StackTemplateId,
   SyncLogEntry,
   SyncPolicy,
   SyncStrategy,
+  VaultEntryView,
+  VaultEnvironment,
 } from './types';
 
 // Hold Bearer session token strictly in JS memory (never localStorage/sessionStorage)
@@ -354,4 +365,153 @@ export const api = {
       `/api/sla/export.pdf?period=${period}`,
       `Rapport-Officiel-SecOps-Wilaya-Alger-${period}.pdf`
     ),
+
+  // Multi-Platform PaaS Deploy, Blue/Green & Runtime Hardening
+  listDeployTemplates: () => request<{ templates: DeployTemplateInfo[] }>('/api/deploy/templates'),
+
+  listDeployments: () => request<{ deployments: PlatformDeploymentRecord[] }>('/api/deploy/deployments'),
+
+  deployPlatform: (payload: {
+    sourceMode: 'template' | 'github';
+    templateId?: StackTemplateId;
+    githubUrl?: string;
+    branch?: string;
+    token?: string;
+    name: string;
+    domain: string;
+    environment?: VaultEnvironment;
+    nodeId?: string;
+    proxyEngine?: 'nginx' | 'traefik';
+    cpuLimit?: string;
+    memoryLimitMb?: number;
+    hardenRuntime?: boolean;
+    enableAutoBackup?: boolean;
+    enableSlaProbe?: boolean;
+    publicHealthUrl?: string;
+  }) =>
+    request<{ deployment: PlatformDeploymentRecord }>('/api/deploy/provision', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  triggerBlueGreenDeploy: (id: string, simulateHealthFailure = false) =>
+    request<{ deployment: PlatformDeploymentRecord; rolledBack: boolean; message: string }>(
+      `/api/deploy/deployments/${encodeURIComponent(id)}/blue-green`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ simulateHealthFailure }),
+      }
+    ),
+
+  rollbackBlueGreenDeploy: (id: string) =>
+    request<{ deployment: PlatformDeploymentRecord }>(
+      `/api/deploy/deployments/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST' }
+    ),
+
+  removeDeployment: (id: string) =>
+    request<{ ok: boolean }>(`/api/deploy/deployments/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  inspectRuntimeHardening: () =>
+    request<{ items: RuntimeHardeningReportItem[] }>('/api/deploy/hardening'),
+
+  applyRuntimeHardening: (repoId: string) =>
+    request<{ message: string; items: RuntimeHardeningReportItem[] }>(
+      `/api/deploy/hardening/${encodeURIComponent(repoId)}/apply`,
+      { method: 'POST' }
+    ),
+
+  // Encrypted .env Vault & Pre-push Secret Leak Scanner
+  listVaultEntries: (repoId: string, env: VaultEnvironment) =>
+    request<{ entries: VaultEntryView[] }>(
+      `/api/vault/${encodeURIComponent(repoId)}/${encodeURIComponent(env)}`
+    ),
+
+  setVaultEntry: (repoId: string, env: VaultEnvironment, key: string, value: string) =>
+    request<{ entries: VaultEntryView[] }>(
+      `/api/vault/${encodeURIComponent(repoId)}/${encodeURIComponent(env)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ key, value }),
+      }
+    ),
+
+  deleteVaultEntry: (repoId: string, env: VaultEnvironment, key: string) =>
+    request<{ entries: VaultEntryView[] }>(
+      `/api/vault/${encodeURIComponent(repoId)}/${encodeURIComponent(env)}/${encodeURIComponent(key)}`,
+      { method: 'DELETE' }
+    ),
+
+  revealVaultEntry: (repoId: string, env: VaultEnvironment, key: string) =>
+    request<{ key: string; value: string }>(
+      `/api/vault/${encodeURIComponent(repoId)}/${encodeURIComponent(env)}/${encodeURIComponent(key)}/reveal`,
+      { method: 'POST' }
+    ),
+
+  materializeVaultEnv: (repoId: string, env: VaultEnvironment) =>
+    request<{ ok: boolean; count: number; message: string }>(
+      `/api/vault/${encodeURIComponent(repoId)}/${encodeURIComponent(env)}/materialize`,
+      { method: 'POST' }
+    ),
+
+  scanRepoLeaks: (repoId: string) =>
+    request<SecretScanResult>(`/api/vault/${encodeURIComponent(repoId)}/scan-leaks`, {
+      method: 'POST',
+    }),
+
+  // Multi-Server Linux Nodes (SSH Ed25519) & Sovereign MinIO S3
+  listServerNodes: () => request<{ nodes: ServerNode[] }>('/api/nodes'),
+
+  addServerNode: (payload: {
+    name: string;
+    role: NodeRole;
+    host: string;
+    wireguardIp?: string;
+    sshPort?: number;
+    sshUser?: string;
+  }) =>
+    request<{ node: ServerNode }>('/api/nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  testServerNode: (id: string) =>
+    request<{ node: ServerNode }>(`/api/nodes/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+
+  removeServerNode: (id: string) =>
+    request<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getMinioOverview: () =>
+    request<{ config: MinioConfigView; syncLogs: MinioSyncLog[] }>('/api/storage/minio'),
+
+  saveMinioConfig: (payload: {
+    endpointUrl: string;
+    bucket: string;
+    region?: string;
+    accessKey: string;
+    secretKey?: string;
+    autoSyncBackups?: boolean;
+  }) =>
+    request<{ config: MinioConfigView }>('/api/storage/minio', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  testMinioConnection: () =>
+    request<{ config: MinioConfigView }>('/api/storage/minio/test', {
+      method: 'POST',
+    }),
+
+  syncBackupsToMinio: () =>
+    request<{ syncedCount: number; failedCount: number; logs: MinioSyncLog[] }>(
+      '/api/storage/minio/sync',
+      { method: 'POST' }
+    ),
 };
+

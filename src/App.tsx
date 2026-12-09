@@ -9,9 +9,12 @@ import {
   Flame,
   FolderGit2,
   GitBranch,
+  Layers,
+  Lock,
   LogOut,
   Moon,
   Plus,
+  Rocket,
   ScrollText,
   Server,
   Shield,
@@ -21,6 +24,7 @@ import {
 import { api, setAuthToken, setUnauthorizedHandler } from './api';
 import { AddRepoModal } from './components/AddRepoModal';
 import { BackupsView } from './components/BackupsView';
+import { DeployStudioView, type DeploySubView } from './components/DeployStudioView';
 import { DockerNetworkView } from './components/DockerNetworkView';
 import { FilesAndDiffView } from './components/FilesAndDiffView';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
@@ -33,8 +37,8 @@ import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
 import type { AuthSessionState, RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
 
-type ActiveTab = 'platforms' | 'sync' | 'docker' | 'files' | 'logs';
-type SyncSubView = 'operations' | 'ideas';
+type ActiveTab = 'platforms' | 'deploy' | 'sync' | 'docker' | 'logs';
+type SyncSubView = 'operations' | 'files' | 'ideas';
 type PlatformsSubView = 'probes' | 'infra' | 'sla';
 type DockerSubView = 'containers' | 'backups';
 
@@ -44,9 +48,9 @@ const NAV_ITEMS: ReadonlyArray<{
   icon: typeof ShieldCheck;
 }> = [
   { key: 'platforms', label: 'Plateformes', icon: ShieldCheck },
+  { key: 'deploy', label: 'Déployer', icon: Rocket },
   { key: 'sync', label: 'Git Sync', icon: GitBranch },
   { key: 'docker', label: 'Docker', icon: Container },
-  { key: 'files', label: 'Fichiers', icon: FileCode2 },
   { key: 'logs', label: 'Journal', icon: ScrollText },
 ];
 
@@ -61,6 +65,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string>('');
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('platforms');
+  const [deploySubView, setDeploySubView] = useState<DeploySubView>('catalog');
   const [platformsSubView, setPlatformsSubView] = useState<PlatformsSubView>('probes');
   const [dockerSubView, setDockerSubView] = useState<DockerSubView>('containers');
   const [syncSubView, setSyncSubView] = useState<SyncSubView>('operations');
@@ -275,10 +280,70 @@ export default function App() {
             })}
           </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Modules Infrastructure
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
+            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+              Déploiement &amp; Contrôle
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('deploy');
+                setDeploySubView('catalog');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'deploy' && deploySubView === 'catalog'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Rocket className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Catalogue &amp; Déploiement 1-Clic</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('deploy');
+                setDeploySubView('bluegreen');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'deploy' && deploySubView === 'bluegreen'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Blue/Green &amp; Durcissement</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('deploy');
+                setDeploySubView('vault');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'deploy' && deploySubView === 'vault'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Coffre .env &amp; Anti-Fuite</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('deploy');
+                setDeploySubView('nodes');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'deploy' && deploySubView === 'nodes'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Multi-Serveurs &amp; MinIO S3</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -595,6 +660,15 @@ export default function App() {
                 <SlaReportsView onNotify={notify} />
               )}
             </div>
+          ) : activeTab === 'deploy' ? (
+            <DeployStudioView
+              repos={repos}
+              activeRepoId={selectedId}
+              subView={deploySubView}
+              onChangeSubView={setDeploySubView}
+              onRefreshRepos={refreshAll}
+              onNotify={notify}
+            />
           ) : activeTab === 'docker' && dockerSubView === 'backups' ? (
             <div className="space-y-6">
               <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
@@ -617,6 +691,8 @@ export default function App() {
               </div>
               <BackupsView repos={repos} onRefreshRepos={refreshAll} onNotify={notify} />
             </div>
+          ) : activeTab === 'logs' ? (
+            <SyncLogsView logs={logs} />
           ) : !activeRepo ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
               <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
@@ -624,41 +700,67 @@ export default function App() {
                 Aucun dépôt connecté sur ce serveur
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Connectez un dépôt GitHub existant ou créez un espace Sandbox pour démarrer la synchronisation bidirectionnelle.
+                Connectez un dépôt GitHub existant, créez un espace Sandbox ou déployez un modèle depuis le catalogue 1-Clic.
               </p>
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(true)}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
-              >
-                Connecter un premier dépôt
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('deploy');
+                    setDeploySubView('catalog');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
+                >
+                  Déployer depuis le catalogue
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(true)}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Connecter un dépôt Git
+                </button>
+              </div>
             </div>
           ) : (
             <>
               {activeTab === 'sync' && (
                 <div className="space-y-6">
-                  <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
                     <button
                       type="button"
                       onClick={() => setSyncSubView('operations')}
-                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         syncSubView === 'operations'
                           ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
                       Opérations Bidirectionnelles
                     </button>
                     <button
                       type="button"
+                      onClick={() => setSyncSubView('files')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        syncSubView === 'files'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      Fichiers &amp; Diff
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setSyncSubView('ideas')}
-                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         syncSubView === 'ideas'
                           ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
+                      <Layers className="w-3.5 h-3.5" />
                       Idées &amp; Workflows (6)
                     </button>
                   </div>
@@ -715,6 +817,12 @@ export default function App() {
                         })
                       }
                       onOpenSettings={() => setSettingsOpen(true)}
+                    />
+                  ) : syncSubView === 'files' ? (
+                    <FilesAndDiffView
+                      detail={activeRepo}
+                      onRefreshStatus={refreshAll}
+                      onNotify={notify}
                     />
                   ) : (
                     <IdeasAndBlueprints
@@ -775,16 +883,6 @@ export default function App() {
                   )}
                 </div>
               )}
-
-              {activeTab === 'files' && (
-                <FilesAndDiffView
-                  detail={activeRepo}
-                  onRefreshStatus={refreshAll}
-                  onNotify={notify}
-                />
-              )}
-
-              {activeTab === 'logs' && <SyncLogsView logs={logs} />}
             </>
           )}
         </main>

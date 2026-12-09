@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { controlContainer } from './dockerService.ts';
+import { scanRepoForLeakedSecrets } from './envVaultService.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -860,6 +861,24 @@ export async function pushToGithub(
   await ensureGitIdentity(repo.localPath);
 
   const currentStatus = await getRepoStatus(id);
+  const leakScan = await scanRepoForLeakedSecrets(id);
+  const criticalLeaks = leakScan.findings.filter((f) => f.severity === 'critical');
+  if (criticalLeaks.length > 0) {
+    const first = criticalLeaks[0];
+    addLog({
+      repoId: repo.id,
+      repoName: repo.name,
+      direction: 'server-to-github',
+      status: 'error',
+      summary: `Push bloqué : ${criticalLeaks.length} fuite(s) de secret détectée(s)`,
+      details: `${first.file} (ligne ${first.line}) — ${first.rule}`,
+      durationMs: Date.now() - start,
+    });
+    throw new Error(
+      `Push bloqué par l’anti-fuite : ${first.rule} dans ${first.file}:${first.line}. Retirez le secret ou placez-le dans le coffre .env.`
+    );
+  }
+
   let createdCommitHash: string | undefined;
 
   if (currentStatus.changes.length > 0) {
@@ -913,6 +932,23 @@ export async function bidirectionalSync(
 
   await createSnapshotTag(repo);
   const before = await getRepoStatus(id);
+  const leakScan = await scanRepoForLeakedSecrets(id);
+  const criticalLeaks = leakScan.findings.filter((f) => f.severity === 'critical');
+  if (criticalLeaks.length > 0) {
+    const first = criticalLeaks[0];
+    addLog({
+      repoId: repo.id,
+      repoName: repo.name,
+      direction: 'bidirectional',
+      status: 'error',
+      summary: `Sync bloquée : ${criticalLeaks.length} fuite(s) de secret détectée(s)`,
+      details: `${first.file} (ligne ${first.line}) — ${first.rule}`,
+      durationMs: Date.now() - start,
+    });
+    throw new Error(
+      `Synchronisation bloquée par l’anti-fuite : ${first.rule} dans ${first.file}:${first.line}.`
+    );
+  }
 
   let createdCommitHash: string | undefined;
   if (before.changes.length > 0) {
