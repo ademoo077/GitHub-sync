@@ -6,6 +6,7 @@ import {
   FileCode2,
   FolderGit2,
   GitBranch,
+  LogOut,
   Moon,
   Plus,
   ScrollText,
@@ -14,16 +15,17 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { api } from './api';
+import { api, setAuthToken, setUnauthorizedHandler } from './api';
 import { AddRepoModal } from './components/AddRepoModal';
 import { DockerNetworkView } from './components/DockerNetworkView';
 import { FilesAndDiffView } from './components/FilesAndDiffView';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
+import { LoginView } from './components/LoginView';
 import { PlatformsSecurityView } from './components/PlatformsSecurityView';
 import { RepoSettingsPanel } from './components/RepoSettingsPanel';
 import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
-import type { RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
+import type { AuthSessionState, RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
 
 type ActiveTab = 'platforms' | 'sync' | 'docker' | 'files' | 'logs';
 type SyncSubView = 'operations' | 'ideas';
@@ -41,6 +43,12 @@ const NAV_ITEMS: ReadonlyArray<{
 ];
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [sessionState, setSessionState] = useState<AuthSessionState>({
+    authenticated: false,
+    initialized: true,
+    envManaged: false,
+  });
   const [repos, setRepos] = useState<RepoStatusDetail[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
@@ -60,7 +68,32 @@ export default function App() {
     }, 4500);
   }, []);
 
+  const checkSession = useCallback(async () => {
+    try {
+      const s = await api.getAuthSession();
+      setSessionState(s);
+    } catch {
+      setSessionState({ authenticated: false, initialized: true, envManaged: false });
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setSessionState((prev) => ({
+        ...prev,
+        authenticated: false,
+        initialized: true,
+        username: undefined,
+      }));
+    });
+    void checkSession();
+    return () => setUnauthorizedHandler(null);
+  }, [checkSession]);
+
   const refreshAll = useCallback(async () => {
+    if (!sessionState.authenticated) return;
     try {
       const [{ repos: repoList }, { logs: logList }] = await Promise.all([
         api.listRepos(),
@@ -77,26 +110,46 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, sessionState.authenticated]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    if (sessionState.authenticated) {
+      setLoading(true);
+      void refreshAll();
+    }
+  }, [sessionState.authenticated, refreshAll]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore network error on logout
+    }
+    setAuthToken(null);
+    setRepos([]);
+    setLogs([]);
+    setSessionState((prev) => ({
+      ...prev,
+      authenticated: false,
+      initialized: true,
+      username: undefined,
+    }));
+  };
+
   const activeRepo = repos.find((r) => r.repo.id === selectedId) || repos[0] || null;
 
   useEffect(() => {
-    if (!activeRepo || !activeRepo.repo.policy.driftIntervalMinutes) return;
+    if (!sessionState.authenticated || !activeRepo || !activeRepo.repo.policy.driftIntervalMinutes) return;
     const ms = activeRepo.repo.policy.driftIntervalMinutes * 60 * 1000;
     const timer = setInterval(() => {
       void api.fetchRepo(activeRepo.repo.id).then(() => refreshAll()).catch(() => {});
     }, ms);
     return () => clearInterval(timer);
-  }, [activeRepo?.repo.id, activeRepo?.repo.policy.driftIntervalMinutes, refreshAll]);
+  }, [sessionState.authenticated, activeRepo?.repo.id, activeRepo?.repo.policy.driftIntervalMinutes, refreshAll]);
 
   const runAction = async (label: string, fn: () => Promise<string | void>) => {
     setBusyAction(label);
@@ -112,20 +165,51 @@ export default function App() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#06090F] text-slate-500 dark:text-slate-400 text-sm font-mono">
+        Initialisation de la session...
+      </div>
+    );
+  }
+
+  if (!sessionState.authenticated) {
+    return (
+      <LoginView
+        sessionState={sessionState}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onAuthenticated={(username) =>
+          setSessionState((prev) => ({
+            ...prev,
+            authenticated: true,
+            initialized: true,
+            username,
+          }))
+        }
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#06090F] dark:text-slate-100">
       {/* Left Sidebar (260px, sticky on desktop) */}
       <aside className="hidden md:flex md:sticky md:top-0 md:h-screen w-[260px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
-        <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-3">
-          <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-600 dark:text-cyan-400 shrink-0">
-            <Shield className="w-4 h-4" />
+        <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-3">
+          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-white border border-slate-200 dark:border-slate-700/80 p-0.5 shrink-0">
+            <img
+              src="/assets/aistudio/image_3c51aca1.png"
+              alt="Emblème de la Wilaya d'Alger"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
           </div>
           <div className="min-w-0">
             <div className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
               SecOps &amp; Git Sync
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              Console Déploiement
+              Cellule Tech. · Wilaya d&apos;Alger
             </div>
           </div>
         </div>
@@ -182,18 +266,33 @@ export default function App() {
           </div>
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
-          <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-            Apparence
-          </span>
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-500 dark:text-slate-400 truncate font-mono">
+              {sessionState.username || 'opérateur'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              {darkMode ? 'Clair' : 'Sombre'}
+            </button>
+          </div>
           <button
             type="button"
-            onClick={() => setDarkMode((d) => !d)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+            onClick={handleLogout}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
           >
-            {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-            {darkMode ? 'Clair' : 'Sombre'}
+            <LogOut className="w-3.5 h-3.5" />
+            Déconnexion
           </button>
+          <div className="pt-1 text-[10px] font-mono text-slate-400 dark:text-slate-500 text-center leading-snug">
+            Cellule Technique de Numérisation
+            <br />
+            Wilaya d&apos;Alger
+          </div>
         </div>
       </aside>
 
@@ -204,12 +303,17 @@ export default function App() {
           <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
             {/* Zone 1: Context Breadcrumb */}
             <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-              <div className="md:hidden flex items-center justify-center w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-600 dark:text-cyan-400 shrink-0">
-                <Shield className="w-4 h-4" />
+              <div className="md:hidden flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-200 dark:border-slate-700/80 p-0.5 shrink-0">
+                <img
+                  src="/assets/aistudio/image_3c51aca1.png"
+                  alt="Emblème de la Wilaya d'Alger"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
               </div>
               <div className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
                 <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
-                <span className="hidden sm:inline">Serveur</span>
+                <span className="hidden sm:inline">Wilaya d&apos;Alger</span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0" />
                 <span className="font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[150px] sm:max-w-[200px]">
                   {activeRepo ? activeRepo.repo.name : 'SecOps & Git Sync'}
@@ -256,8 +360,8 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Quick Mobile Theme Toggle + Primary CTA */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Zone 3: Quick Mobile Theme Toggle + Logout + Primary CTA */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
@@ -265,6 +369,16 @@ export default function App() {
                 className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                aria-label="Déconnexion"
+                title="Déconnexion"
+                className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
               </button>
 
               <button
@@ -511,6 +625,20 @@ export default function App() {
             </>
           )}
         </main>
+
+        <footer className="px-6 py-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400">
+          <div className="max-w-[1200px] w-full mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Shield className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span>
+                Outil officiel — <strong className="font-semibold text-slate-700 dark:text-slate-300">Cellule Technique de Numérisation · Wilaya d&apos;Alger</strong>
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+              SecOps &amp; Git Sync Console
+            </span>
+          </div>
+        </footer>
       </div>
 
       <AddRepoModal

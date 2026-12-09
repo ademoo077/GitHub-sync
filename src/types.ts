@@ -229,3 +229,12 @@ export interface SecurityAuditSummary {
   findings: SecurityFinding[];
   passedChecks: Array<{ id: string; title: string; targetName: string }>;
 }
+
+export interface AuthSessionState {
+  authenticated: boolean;
+  initialized: boolean;
+  envManaged: boolean;
+  username?: string;
+  usernameHint?: string;
+}
+

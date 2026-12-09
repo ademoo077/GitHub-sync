@@ -38,6 +38,13 @@ import {
   removePlatform,
   runSecurityAudit,
 } from './server/securityService.ts';
+import {
+  authenticateOperator,
+  getAuthStatus,
+  revokeSessionToken,
+  setupInitialOperator,
+  verifySessionToken,
+} from './server/authService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +70,79 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
+
+  const extractBearer = (req: express.Request): string | undefined => {
+    const authHeader = req.header('authorization') || '';
+    if (!authHeader.startsWith('Bearer ')) return undefined;
+    return authHeader.slice(7).trim();
+  };
+
+  const requireAuth: express.RequestHandler = (req, res, next) => {
+    const token = extractBearer(req);
+    const payload = verifySessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Authentification requise pour accéder à la console.' });
+      return;
+    }
+    (req as express.Request & { authUser?: string }).authUser = payload.sub;
+    next();
+  };
+
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const status = await getAuthStatus();
+      const payload = verifySessionToken(extractBearer(req));
+      res.json({
+        authenticated: Boolean(payload),
+        initialized: status.initialized,
+        envManaged: status.envManaged,
+        username: payload ? payload.sub : undefined,
+        usernameHint: status.usernameHint,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur session' });
+    }
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Identifiant et mot de passe requis.' });
+        return;
+      }
+      const session = await setupInitialOperator(username, password);
+      res.status(201).json(session);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Configuration impossible';
+      const statusCode = msg.includes('déjà') ? 409 : 400;
+      res.status(statusCode).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Identifiant et mot de passe requis.' });
+        return;
+      }
+      const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+      const session = await authenticateOperator(username, password, clientKey);
+      res.json(session);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Connexion refusée';
+      const statusCode = msg.includes('Trop de tentatives') ? 429 : 401;
+      res.status(statusCode).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    revokeSessionToken(extractBearer(req));
+    res.json({ ok: true });
+  });
+
+  app.use(['/api/repos', '/api/logs', '/api/docker', '/api/platforms', '/api/security'], requireAuth);
 
   app.get('/api/repos', async (_req, res) => {
     try {

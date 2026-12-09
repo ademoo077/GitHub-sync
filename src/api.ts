@@ -1,4 +1,5 @@
 import type {
+  AuthSessionState,
   DockerActionLog,
   DockerOverview,
   HostedPlatform,
@@ -11,15 +12,36 @@ import type {
   SyncStrategy,
 } from './types';
 
+// Hold Bearer session token strictly in JS memory (never localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null) {
+  inMemoryAuthToken = token;
+}
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  };
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
   const res = await fetch(url, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
+    headers,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    inMemoryAuthToken = null;
+    unauthorizedHandler?.();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Erreur HTTP ${res.status}`);
   }
@@ -27,6 +49,22 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthSession: () => request<AuthSessionState>('/api/auth/session'),
+
+  setupOperator: (username: string, password: string) =>
+    request<{ token: string; username: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  login: (username: string, password: string) =>
+    request<{ token: string; username: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
   listRepos: () => request<{ repos: RepoStatusDetail[] }>('/api/repos'),
 
   addRepo: (payload: {

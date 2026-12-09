@@ -3,7 +3,11 @@
 <!-- ======================================================================= -->
 
 <p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:06090F,45:06B6D4,100:1E3A8A&height=230&section=header&text=SecOps%20%E2%80%A2%20Git%20Sync&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Synchronisation%20Bidirectionnelle%20%E2%80%A2%20Docker%20%E2%80%A2%20Posture%20S%C3%A9curit%C3%A9&descSize=15&descAlignY=58&animation=twinkling" width="100%" alt="Bannière animée SecOps • Git Sync" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:06090F,45:06B6D4,100:1E3A8A&height=230&section=header&text=SecOps%20%E2%80%A2%20Git%20Sync&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Cellule%20Technique%20de%20Num%C3%A9risation%20%E2%80%A2%20Wilaya%20d%27Alger&descSize=15&descAlignY=58&animation=twinkling" width="100%" alt="Bannière animée SecOps • Git Sync" />
+</p>
+
+<p align="center">
+  <img src="./public/assets/aistudio/image_3c51aca1.png" width="84" alt="Emblème de la Wilaya d'Alger" />
 </p>
 
 <!-- Terminal Typing Hero -->
@@ -33,7 +37,7 @@
 
 ## ⚡ Vue d’ensemble
 
-**SecOps & Git Sync** est une console unifiée d’exploitation et de sécurité conçue pour les responsables déploiement, sécurité des plateformes et architecture réseau. Elle rassemble dans une interface cybersécurité sombre haute lisibilité :
+**SecOps & Git Sync** est l’outil officiel de la **Cellule Technique de Numérisation — Wilaya d’Alger**, conçu pour les responsables déploiement, sécurité des plateformes et architecture réseau. Il rassemble dans une interface cybersécurité sombre haute lisibilité :
 
 - 🌐 **Supervision des plateformes hébergées** (disponibilité HTTP, latence, certificats TLS et 6 en-têtes défensifs).
 - 🔄 **Gestionnaire de synchronisation Git bidirectionnelle** entre votre serveur déployé et GitHub, avec filet de sécurité par snapshots.
@@ -208,6 +212,7 @@ NODE_ENV=production npm start
 ---
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Cellule_Technique_de_Num%C3%A9risation-Wilaya_d%27Alger-0C121D?style=for-the-badge&logoColor=06B6D4&labelColor=06B6D4&color=0C121D" alt="Cellule Technique de Numérisation — Wilaya d'Alger" />
   <a href="https://github.com/ademoo077" target="_blank">
     <img src="https://img.shields.io/badge/Maintenu_par-Hezil_Adem_Yahia_(ademoo077)-0C121D?style=for-the-badge&logo=github&logoColor=06B6D4" alt="Maintenu par Hezil Adem Yahia" />
   </a>
