@@ -1,0 +1,446 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeftRight,
+  FolderGit2,
+  Moon,
+  Plus,
+  Shield,
+  Sun,
+} from 'lucide-react';
+import { api } from './api';
+import { AddRepoModal } from './components/AddRepoModal';
+import { DockerNetworkView } from './components/DockerNetworkView';
+import { FilesAndDiffView } from './components/FilesAndDiffView';
+import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
+import { PlatformsSecurityView } from './components/PlatformsSecurityView';
+import { RepoSettingsPanel } from './components/RepoSettingsPanel';
+import { SyncLogsView } from './components/SyncLogsView';
+import { SyncOverview } from './components/SyncOverview';
+import type { RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
+
+type ActiveTab = 'platforms' | 'sync' | 'docker' | 'files' | 'logs';
+type SyncSubView = 'operations' | 'ideas';
+
+export default function App() {
+  const [repos, setRepos] = useState<RepoStatusDetail[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [logs, setLogs] = useState<SyncLogEntry[]>([]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('platforms');
+  const [syncSubView, setSyncSubView] = useState<SyncSubView>('operations');
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState(true);
+
+  const notify = useCallback((message: string, isError = false) => {
+    setToast({ message, isError });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4500);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [{ repos: repoList }, { logs: logList }] = await Promise.all([
+        api.listRepos(),
+        api.getLogs(),
+      ]);
+      setRepos(repoList);
+      setLogs(logList);
+      setSelectedId((prev) => {
+        if (prev && repoList.some((r) => r.repo.id === prev)) return prev;
+        return repoList[0]?.repo.id || '';
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erreur chargement des dépôts', true);
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
+  const activeRepo = repos.find((r) => r.repo.id === selectedId) || repos[0] || null;
+
+  useEffect(() => {
+    if (!activeRepo || !activeRepo.repo.policy.driftIntervalMinutes) return;
+    const ms = activeRepo.repo.policy.driftIntervalMinutes * 60 * 1000;
+    const timer = setInterval(() => {
+      void api.fetchRepo(activeRepo.repo.id).then(() => refreshAll()).catch(() => {});
+    }, ms);
+    return () => clearInterval(timer);
+  }, [activeRepo?.repo.id, activeRepo?.repo.policy.driftIntervalMinutes, refreshAll]);
+
+  const runAction = async (label: string, fn: () => Promise<string | void>) => {
+    setBusyAction(label);
+    try {
+      const msg = await fn();
+      await refreshAll();
+      if (msg) notify(msg);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Opération échouée', true);
+      await refreshAll();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#06090F] dark:text-slate-100">
+      {/* Left Sidebar (260px) */}
+      <aside className="hidden md:flex w-[260px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
+        <div className="h-14 px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-2.5">
+          <Shield className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            SecOps &amp; Git Sync
+          </span>
+        </div>
+
+        <div className="p-4 flex-1 overflow-y-auto space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Dépôts déployés
+            </span>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Ajouter
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {repos.map((item) => {
+              const isSelected = activeRepo?.repo.id === item.repo.id;
+              return (
+                <button
+                  key={item.repo.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.repo.id)}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-cyan-500/40 bg-cyan-50 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
+                      : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <FolderGit2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                    <span className="text-xs font-semibold truncate">{item.repo.name}</span>
+                  </div>
+                  <div className="mt-1 pl-6 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                    <span>{item.currentBranch}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>+{item.ahead}/-{item.behind}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.stateLabel}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            Apparence
+          </span>
+          <button
+            type="button"
+            onClick={() => setDarkMode((d) => !d)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+          >
+            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            {darkMode ? 'Clair' : 'Sombre'}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract: Zone 1 (Breadcrumb) — Zone 2 (5 single-line links) — Zone 3 (1 primary CTA) */}
+        <header className="h-14 px-6 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] flex items-center justify-between gap-8">
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[240px]">
+            {activeRepo ? `Serveur / ${activeRepo.repo.name}` : 'SecOps & Git Sync'}
+          </div>
+
+          <nav className="flex items-center gap-6 overflow-x-auto">
+            {(
+              [
+                ['platforms', 'Plateformes'],
+                ['sync', 'Git Sync'],
+                ['docker', 'Docker'],
+                ['files', 'Fichiers'],
+                ['logs', 'Journal'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`text-sm font-medium whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                  activeTab === key
+                    ? 'border-cyan-500 text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="shrink-0">
+            <button
+              type="button"
+              disabled={!activeRepo || busyAction !== null}
+              onClick={() =>
+                activeRepo &&
+                runAction('sync', async () => {
+                  const res = await api.sync(activeRepo.repo.id);
+                  return res.message;
+                })
+              }
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              {busyAction === 'sync' ? 'Sync en cours...' : 'Synchroniser'}
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Repo Bar */}
+        <div className="md:hidden px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] flex items-center justify-between gap-2">
+          <select
+            value={selectedId}
+            onChange={(e) => setSelectedId(e.target.value)}
+            className="flex-1 min-w-0 px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
+          >
+            {repos.map((r) => (
+              <option key={r.repo.id} value={r.repo.id}>
+                {r.repo.name} ({r.currentBranch})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setAddModalOpen(true)}
+            className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 whitespace-nowrap"
+          >
+            + Ajouter
+          </button>
+        </div>
+
+        {/* Toast Banner */}
+        {toast && (
+          <div className="px-6 pt-4 max-w-[1200px] w-full mx-auto">
+            <div
+              className={`rounded-lg border px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-3 ${
+                toast.isError
+                  ? 'border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-200'
+                  : 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              <span>{toast.message}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="text-xs underline shrink-0 cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Workspace Container */}
+        <main className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
+          {loading ? (
+            <div className="space-y-4">
+              <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
+              <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
+            </div>
+          ) : activeTab === 'platforms' ? (
+            <PlatformsSecurityView onRefreshRepos={refreshAll} onNotify={notify} />
+          ) : !activeRepo ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
+              <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Aucun dépôt connecté sur ce serveur
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Connectez un dépôt GitHub existant ou créez un espace Sandbox pour démarrer la synchronisation bidirectionnelle.
+              </p>
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
+              >
+                Connecter un premier dépôt
+              </button>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'sync' && (
+                <div className="space-y-6">
+                  <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setSyncSubView('operations')}
+                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        syncSubView === 'operations'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Opérations Bidirectionnelles
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSyncSubView('ideas')}
+                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        syncSubView === 'ideas'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Idées &amp; Workflows (6)
+                    </button>
+                  </div>
+
+                  {syncSubView === 'operations' ? (
+                    <SyncOverview
+                      detail={activeRepo}
+                      busyAction={busyAction}
+                      onFetch={() =>
+                        runAction('fetch', async () => {
+                          await api.fetchRepo(activeRepo.repo.id);
+                          return 'État distant actualisé depuis origin.';
+                        })
+                      }
+                      onPull={() =>
+                        runAction('pull', async () => {
+                          const res = await api.pull(activeRepo.repo.id);
+                          return res.message;
+                        })
+                      }
+                      onPush={(msg) =>
+                        runAction('push', async () => {
+                          const res = await api.push(activeRepo.repo.id, msg);
+                          return res.message;
+                        })
+                      }
+                      onBidirectionalSync={(msg) =>
+                        runAction('sync', async () => {
+                          const res = await api.sync(activeRepo.repo.id, msg);
+                          return res.message;
+                        })
+                      }
+                      onResolveConflict={(filePath, resolution) =>
+                        runAction('conflict', async () => {
+                          await api.resolveConflict(activeRepo.repo.id, filePath, resolution);
+                          return `Conflit résolu sur ${filePath}.`;
+                        })
+                      }
+                      onRollback={(tagName) =>
+                        runAction('rollback', async () => {
+                          await api.rollback(activeRepo.repo.id, tagName);
+                          return `Serveur restauré sur ${tagName}.`;
+                        })
+                      }
+                      onSimulateRemote={(fileName, content, commitMessage) =>
+                        runAction('simulate', async () => {
+                          await api.simulateGithubCommit(
+                            activeRepo.repo.id,
+                            fileName,
+                            content,
+                            commitMessage
+                          );
+                          return `Commit simulé sur GitHub (${fileName}).`;
+                        })
+                      }
+                      onOpenSettings={() => setSettingsOpen(true)}
+                    />
+                  ) : (
+                    <IdeasAndBlueprints
+                      detail={activeRepo}
+                      onApplyPolicy={(patch: Partial<SyncPolicy>) =>
+                        runAction('policy', async () => {
+                          await api.updatePolicy(activeRepo.repo.id, patch);
+                          return 'Stratégie de synchronisation mise à jour.';
+                        })
+                      }
+                    />
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'docker' && (
+                <DockerNetworkView
+                  activeRepo={activeRepo}
+                  onUpdatePolicy={(patch: Partial<SyncPolicy>) =>
+                    runAction('policy', async () => {
+                      await api.updatePolicy(activeRepo.repo.id, patch);
+                      return 'Conteneurs liés mis à jour pour le redémarrage post-sync.';
+                    })
+                  }
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === 'files' && (
+                <FilesAndDiffView
+                  detail={activeRepo}
+                  onRefreshStatus={refreshAll}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === 'logs' && <SyncLogsView logs={logs} />}
+            </>
+          )}
+        </main>
+      </div>
+
+      <AddRepoModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        onSubmit={async (payload) => {
+          const { repo } = await api.addRepo(payload);
+          await refreshAll();
+          setSelectedId(repo.repo.id);
+          notify(`Dépôt ${repo.repo.name} prêt pour la synchronisation.`);
+        }}
+      />
+
+      {activeRepo && (
+        <RepoSettingsPanel
+          key={activeRepo.repo.id + String(settingsOpen)}
+          open={settingsOpen}
+          detail={activeRepo}
+          onClose={() => setSettingsOpen(false)}
+          onSave={(patch) =>
+            runAction('policy', async () => {
+              await api.updatePolicy(activeRepo.repo.id, patch);
+              return 'Paramètres enregistrés.';
+            })
+          }
+          onDeleteRepo={() =>
+            runAction('delete', async () => {
+              await api.removeRepo(activeRepo.repo.id);
+              return 'Dépôt retiré du gestionnaire.';
+            })
+          }
+        />
+      )}
+    </div>
+  );
+}
