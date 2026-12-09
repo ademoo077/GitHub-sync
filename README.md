@@ -3,17 +3,17 @@
 <!-- ======================================================================= -->
 
 <p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:06090F,45:06B6D4,100:1E3A8A&height=230&section=header&text=SecOps%20%26%20Git%20Sync&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Synchronisation%20Bidirectionnelle%20%E2%80%A2%20Docker%20%26%20R%C3%A9seau%20%E2%80%A2%20Posture%20S%C3%A9curit%C3%A9&descSize=15&descAlignY=58&animation=twinkling" width="100%" alt="Bannière animée SecOps & Git Sync" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:06090F,45:06B6D4,100:1E3A8A&height=230&section=header&text=SecOps%20%E2%80%A2%20Git%20Sync&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Synchronisation%20Bidirectionnelle%20%E2%80%A2%20Docker%20%E2%80%A2%20Posture%20S%C3%A9curit%C3%A9&descSize=15&descAlignY=58&animation=twinkling" width="100%" alt="Bannière animée SecOps • Git Sync" />
 </p>
 
 <!-- Terminal Typing Hero -->
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=21&duration=2600&pause=900&color=06B6D4&center=true&vCenter=true&width=820&height=48&lines=%F0%9F%9B%A1%EF%B8%8F+Supervision+HTTP%2C+TLS+%26+En-t%C3%AAtes+de+s%C3%A9curit%C3%A9+en+direct;%F0%9F%94%84+Synchronisation+Git+Bidirectionnelle+Serveur+%E2%86%94+GitHub;%F0%9F%90%B3+D%C3%A9tection+Docker+%26+Topologie+R%C3%A9seau+Connect%C3%A9e+SVG;%F0%9F%94%92+Audit+de+Durcissement+%26+Rem%C3%A9diation+en+1+Clic" alt="Terminal Typing Banner" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=700&size=19&duration=1800&pause=1200&color=06B6D4&center=true&vCenter=true&width=880&height=46&lines=%F0%9F%9B%A1%EF%B8%8F+Supervision+HTTP%2C+TLS+%26+En-t%C3%AAtes+de+s%C3%A9curit%C3%A9;%F0%9F%94%84+Sync+Git+Bidirectionnelle+Serveur+%E2%86%94+GitHub;%F0%9F%90%B3+D%C3%A9tection+Docker+%26+Topologie+R%C3%A9seau+SVG;%F0%9F%94%92+Audit+de+Durcissement+%26+Rem%C3%A9diation+1-Clic" alt="Terminal Typing Banner" />
 </p>
 
 <!-- Live Security Status Ticker -->
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=14&duration=2200&pause=700&color=10B981&center=true&vCenter=true&width=760&height=30&lines=ZERO-SHELL+EXECUTION+%E2%80%A2+SSRF+GUARDED+%E2%80%A2+HMAC-SHA256+WEBHOOKS+%E2%80%A2+ROLLBACK+TAGS" alt="Status Ticker" />
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=14&duration=1500&pause=1800&color=10B981&center=true&vCenter=true&width=860&height=30&lines=ZERO-SHELL+EXEC+%E2%80%A2+SSRF+GUARDED+%E2%80%A2+HMAC-SHA256+WEBHOOKS+%E2%80%A2+ROLLBACK+TAGS" alt="Status Ticker" />
 </p>
 
 <!-- Badges Stack -->
@@ -26,9 +26,9 @@
   <img src="https://img.shields.io/badge/Docker-Ready-0C121D?style=for-the-badge&logo=docker&logoColor=06B6D4&labelColor=0C121D&color=0C121D" alt="Docker Ready" />
 </p>
 
-<!-- Animated Neon Laser Divider -->
+<!-- Animated Pulse Divider -->
 <p align="center">
-  <img src="https://user-images.githubusercontent.com/74038190/212284100-561aa473-3905-4a80-b561-0d28506553ee.gif" width="100%" alt="Séparateur néon animé" />
+  <img src="https://user-images.githubusercontent.com/74038190/212284115-f47cd8ff-2ffb-4b04-b5bf-4d1c14c0247f.gif" width="100%" alt="Séparateur néon animé" />
 </p>
 
 ## ⚡ Vue d’ensemble
