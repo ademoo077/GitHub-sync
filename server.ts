@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -45,6 +46,35 @@ import {
   setupInitialOperator,
   verifySessionToken,
 } from './server/authService.ts';
+import {
+  addFirewallRule,
+  addProxyRoute,
+  getInfraOverview,
+  removeFirewallRule,
+  removeProxyRoute,
+  runCertbotRenewCheck,
+  testProxyConfiguration,
+} from './server/infraNetworkService.ts';
+import {
+  addBackupTarget,
+  deleteBackupRecord,
+  getBackupArchiveDownload,
+  getBackupsOverview,
+  removeBackupTarget,
+  restoreBackup,
+  runBackupNow,
+  runPreDeployBackupsForRepo,
+  startBackupScheduler,
+  updateBackupTarget,
+} from './server/backupService.ts';
+import {
+  generateOfficialCsvReport,
+  generateOfficialPdfReport,
+  getSlaDashboard,
+  probeAllPlatformsAndRecord,
+  startSlaProber,
+  type SlaPeriod,
+} from './server/slaReportService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +84,8 @@ const HOST = '0.0.0.0';
 
 async function startServer() {
   await initializeWorkspaces();
+  startBackupScheduler();
+  startSlaProber();
 
   const app = express();
 
@@ -142,7 +174,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.use(['/api/repos', '/api/logs', '/api/docker', '/api/platforms', '/api/security'], requireAuth);
+  app.use(
+    ['/api/repos', '/api/logs', '/api/docker', '/api/platforms', '/api/security', '/api/infra', '/api/backups', '/api/sla'],
+    requireAuth
+  );
 
   app.get('/api/repos', async (_req, res) => {
     try {
@@ -234,6 +269,7 @@ async function startServer() {
 
   app.post('/api/repos/:id/pull', async (req, res) => {
     try {
+      await runPreDeployBackupsForRepo(req.params.id);
       const result = await pullFromGithub(req.params.id);
       res.json(result);
     } catch (err) {
@@ -253,6 +289,7 @@ async function startServer() {
 
   app.post('/api/repos/:id/sync', async (req, res) => {
     try {
+      await runPreDeployBackupsForRepo(req.params.id);
       const commitMessage = typeof req.body?.commitMessage === 'string' ? req.body.commitMessage : '';
       const result = await bidirectionalSync(req.params.id, commitMessage);
       res.json(result);
@@ -414,6 +451,198 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur remédiation' });
+    }
+  });
+
+  // Reverse Proxy (Nginx/Traefik), Let's Encrypt Certbot & Firewall (UFW)
+  app.get('/api/infra/overview', async (_req, res) => {
+    try {
+      const overview = await getInfraOverview();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur inspection réseau/proxy' });
+    }
+  });
+
+  app.post('/api/infra/proxy/routes', async (req, res) => {
+    try {
+      const route = await addProxyRoute(req.body || {});
+      res.status(201).json({ route });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’ajouter la route proxy' });
+    }
+  });
+
+  app.delete('/api/infra/proxy/routes/:id', async (req, res) => {
+    try {
+      await removeProxyRoute(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  app.post('/api/infra/proxy/test', async (_req, res) => {
+    try {
+      const result = await testProxyConfiguration();
+      res.json({ result });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Test configuration échoué' });
+    }
+  });
+
+  app.post('/api/infra/certbot/renew-check', async (_req, res) => {
+    try {
+      const certbotStatus = await runCertbotRenewCheck();
+      res.json({ certbotStatus });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Vérification Certbot échouée' });
+    }
+  });
+
+  app.post('/api/infra/firewall/rules', async (req, res) => {
+    try {
+      const rules = await addFirewallRule(req.body || {});
+      res.status(201).json({ rules });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Règle pare-feu invalide' });
+    }
+  });
+
+  app.delete('/api/infra/firewall/rules/:id', async (req, res) => {
+    try {
+      const rules = await removeFirewallRule(req.params.id);
+      res.json({ rules });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression règle impossible' });
+    }
+  });
+
+  // Database & Docker Volume Backups
+  app.get('/api/backups', async (_req, res) => {
+    try {
+      const overview = await getBackupsOverview();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement sauvegardes' });
+    }
+  });
+
+  app.post('/api/backups/targets', async (req, res) => {
+    try {
+      const target = await addBackupTarget(req.body || {});
+      res.status(201).json({ target });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Ajout cible impossible' });
+    }
+  });
+
+  app.patch('/api/backups/targets/:id', async (req, res) => {
+    try {
+      const target = await updateBackupTarget(req.params.id, req.body || {});
+      res.json({ target });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Mise à jour impossible' });
+    }
+  });
+
+  app.delete('/api/backups/targets/:id', async (req, res) => {
+    try {
+      await removeBackupTarget(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  app.post('/api/backups/targets/:id/run', async (req, res) => {
+    try {
+      const record = await runBackupNow(req.params.id, 'manual');
+      res.status(201).json({ record });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Sauvegarde échouée' });
+    }
+  });
+
+  app.post('/api/backups/records/:id/restore', async (req, res) => {
+    try {
+      const result = await restoreBackup(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Restauration échouée' });
+    }
+  });
+
+  app.get('/api/backups/records/:id/download', async (req, res) => {
+    try {
+      const { filePath, fileName } = await getBackupArchiveDownload(req.params.id);
+      const data = await fs.readFile(filePath);
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+      res.send(data);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Archive introuvable' });
+    }
+  });
+
+  app.delete('/api/backups/records/:id', async (req, res) => {
+    try {
+      await deleteBackupRecord(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression archive impossible' });
+    }
+  });
+
+  // SLA Dashboard & Official Wilaya d'Alger Exports (PDF / CSV)
+  const parsePeriod = (raw: unknown): SlaPeriod =>
+    raw === '24h' || raw === '30d' ? raw : '7d';
+
+  app.get('/api/sla/overview', async (req, res) => {
+    try {
+      const dashboard = await getSlaDashboard(parsePeriod(req.query.period));
+      res.json(dashboard);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur calcul SLA' });
+    }
+  });
+
+  app.post('/api/sla/probe-all', async (req, res) => {
+    try {
+      const dashboard = await probeAllPlatformsAndRecord(parsePeriod(req.body?.period || req.query.period));
+      res.json(dashboard);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Campagne de sondes échouée' });
+    }
+  });
+
+  app.get('/api/sla/export.csv', async (req, res) => {
+    try {
+      const period = req.query.period === '30d' ? '30d' : '7d';
+      const csv = await generateOfficialCsvReport(period);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="Rapport-SecOps-SLA-Wilaya-Alger-${period}.csv"`
+      );
+      res.send(csv);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Export CSV impossible' });
+    }
+  });
+
+  app.get('/api/sla/export.pdf', async (req, res) => {
+    try {
+      const period = req.query.period === '30d' ? '30d' : '7d';
+      const pdfBuf = await generateOfficialPdfReport(period);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="Rapport-Officiel-SecOps-Wilaya-Alger-${period}.pdf"`
+      );
+      res.send(pdfBuf);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Export PDF impossible' });
     }
   });
 

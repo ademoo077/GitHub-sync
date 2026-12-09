@@ -238,3 +238,184 @@ export interface AuthSessionState {
   usernameHint?: string;
 }
 
+export interface ProxyRouteItem {
+  id: string;
+  domain: string;
+  upstream: string;
+  engine: 'nginx' | 'traefik' | 'compose';
+  listenPorts: number[];
+  tlsEnabled: boolean;
+  redirectHttps: boolean;
+  sslCertPath?: string;
+  source: 'system-nginx' | 'workspace-config' | 'compose-labels' | 'managed';
+  sourceLabel: string;
+  status: 'active' | 'warning';
+}
+
+export interface ProxyConfigTestResult {
+  checkedAt: string;
+  engine: 'nginx' | 'traefik' | 'config-analyzer';
+  ok: boolean;
+  summary: string;
+  details: string[];
+}
+
+export interface CertbotCertificateInfo {
+  id: string;
+  domain: string;
+  issuer: string;
+  source: 'letsencrypt-fs' | 'tls-probe';
+  validTo: string | null;
+  daysRemaining: number | null;
+  autoRenewEnabled: boolean;
+  status: 'ok' | 'expiring-soon' | 'critical' | 'unknown';
+}
+
+export interface ListeningPortInfo {
+  protocol: 'tcp' | 'tcp6' | 'udp' | 'udp6';
+  localAddress: string;
+  port: number;
+  exposure: 'public' | 'loopback';
+  processName: string;
+}
+
+export interface FirewallRule {
+  id: string;
+  port: number;
+  protocol: 'tcp' | 'udp' | 'any';
+  action: 'ALLOW' | 'DENY' | 'LIMIT';
+  from: string;
+  comment: string;
+  source: 'ufw-host' | 'policy-baseline';
+}
+
+export interface InfraOverview {
+  scannedAt: string;
+  proxyEngine: {
+    nginxAvailable: boolean;
+    traefikAvailable: boolean;
+    lastTest: ProxyConfigTestResult | null;
+  };
+  routes: ProxyRouteItem[];
+  certificates: CertbotCertificateInfo[];
+  certbotStatus: {
+    installed: boolean;
+    autoRenewTimerActive: boolean;
+    lastRenewCheckAt: string | null;
+    lastRenewCheckOk: boolean | null;
+    lastRenewCheckLog: string | null;
+  };
+  listeningPorts: ListeningPortInfo[];
+  firewall: {
+    engine: 'ufw' | 'iptables' | 'policy-guard';
+    active: boolean;
+    defaultIncoming: 'deny' | 'allow';
+    rules: FirewallRule[];
+    exposedPortWarnings: string[];
+  };
+}
+
+export type BackupTargetType = 'postgres' | 'mysql' | 'mongodb' | 'volume';
+export type BackupScheduleFreq = 'manual' | 'hourly' | 'every-6h' | 'daily' | 'weekly';
+
+export interface BackupTarget {
+  id: string;
+  name: string;
+  type: BackupTargetType;
+  repoId: string | null;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  volumePathOrName?: string;
+  schedule: BackupScheduleFreq;
+  preDeployBackup: boolean;
+  retentionCount: number;
+  enabled: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  source: 'auto-detected' | 'manual';
+  hasPassword: boolean;
+}
+
+export interface BackupRecord {
+  id: string;
+  targetId: string;
+  targetName: string;
+  targetType: BackupTargetType;
+  trigger: 'manual' | 'scheduled' | 'pre-deploy' | 'pre-restore';
+  mode: 'engine-dump' | 'volume-archive' | 'compose-snapshot';
+  status: 'success' | 'error';
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  durationMs: number;
+  createdAt: string;
+  note: string;
+}
+
+export interface BackupsOverview {
+  targets: BackupTarget[];
+  records: BackupRecord[];
+  totalArchiveBytes: number;
+  availableTools: {
+    pgDump: boolean;
+    mysqlDump: boolean;
+    mongoDump: boolean;
+    tar: boolean;
+  };
+}
+
+export type SlaPeriod = '24h' | '7d' | '30d';
+
+export interface SlaIncident {
+  id: string;
+  platformId: string;
+  platformName: string;
+  startedAt: string;
+  endedAt: string;
+  durationMinutes: number;
+  cause: string;
+}
+
+export interface SlaDailyPoint {
+  date: string;
+  checks: number;
+  uptimePct: number | null;
+  avgLatencyMs: number | null;
+}
+
+export interface PlatformSlaSummary {
+  platformId: string;
+  name: string;
+  url: string;
+  environment: HostedPlatform['environment'];
+  totalChecks: number;
+  successfulChecks: number;
+  failedChecks: number;
+  uptimePct: number | null;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  downtimeMinutes: number;
+  tlsValid: boolean | null;
+  tlsDaysRemaining: number | null;
+  headersPresent: number;
+  headersTotal: number;
+  lastCheckedAt: string | null;
+  dailySeries: SlaDailyPoint[];
+}
+
+export interface SlaDashboardSummary {
+  generatedAt: string;
+  period: SlaPeriod;
+  globalUptimePct: number | null;
+  avgLatencyMs: number | null;
+  totalChecks: number;
+  totalIncidents: number;
+  sslCompliantCount: number;
+  totalHttpsPlatforms: number;
+  platforms: PlatformSlaSummary[];
+  incidents: SlaIncident[];
+  dailyTrend: SlaDailyPoint[];
+}
+

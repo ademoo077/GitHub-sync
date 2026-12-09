@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowLeftRight,
   ChevronRight,
   Container,
+  Database,
   FileCode2,
+  Flame,
   FolderGit2,
   GitBranch,
   LogOut,
@@ -17,18 +20,23 @@ import {
 } from 'lucide-react';
 import { api, setAuthToken, setUnauthorizedHandler } from './api';
 import { AddRepoModal } from './components/AddRepoModal';
+import { BackupsView } from './components/BackupsView';
 import { DockerNetworkView } from './components/DockerNetworkView';
 import { FilesAndDiffView } from './components/FilesAndDiffView';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
+import { InfraProxyFirewallView } from './components/InfraProxyFirewallView';
 import { LoginView } from './components/LoginView';
 import { PlatformsSecurityView } from './components/PlatformsSecurityView';
 import { RepoSettingsPanel } from './components/RepoSettingsPanel';
+import { SlaReportsView } from './components/SlaReportsView';
 import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
 import type { AuthSessionState, RepoStatusDetail, SyncLogEntry, SyncPolicy } from './types';
 
 type ActiveTab = 'platforms' | 'sync' | 'docker' | 'files' | 'logs';
 type SyncSubView = 'operations' | 'ideas';
+type PlatformsSubView = 'probes' | 'infra' | 'sla';
+type DockerSubView = 'containers' | 'backups';
 
 const NAV_ITEMS: ReadonlyArray<{
   key: ActiveTab;
@@ -53,6 +61,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string>('');
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('platforms');
+  const [platformsSubView, setPlatformsSubView] = useState<PlatformsSubView>('probes');
+  const [dockerSubView, setDockerSubView] = useState<DockerSubView>('containers');
   const [syncSubView, setSyncSubView] = useState<SyncSubView>('operations');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -263,6 +273,57 @@ export default function App() {
                 </button>
               );
             })}
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1.5">
+            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Modules Infrastructure
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('platforms');
+                setPlatformsSubView('infra');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'platforms' && platformsSubView === 'infra'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Nginx, SSL &amp; Pare-feu</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('docker');
+                setDockerSubView('backups');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'docker' && dockerSubView === 'backups'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Sauvegardes DB &amp; Volumes</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('platforms');
+                setPlatformsSubView('sla');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'platforms' && platformsSubView === 'sla'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">SLA &amp; Rapports PDF/CSV</span>
+            </button>
           </div>
         </div>
 
@@ -486,7 +547,76 @@ export default function App() {
               <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
             </div>
           ) : activeTab === 'platforms' ? (
-            <PlatformsSecurityView onRefreshRepos={refreshAll} onNotify={notify} />
+            <div className="space-y-6">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setPlatformsSubView('probes')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    platformsSubView === 'probes'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Sondes &amp; Audit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlatformsSubView('infra')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    platformsSubView === 'infra'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  Nginx, SSL &amp; Pare-feu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlatformsSubView('sla')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    platformsSubView === 'sla'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  SLA &amp; Rapports Officiels
+                </button>
+              </div>
+
+              {platformsSubView === 'probes' ? (
+                <PlatformsSecurityView onRefreshRepos={refreshAll} onNotify={notify} />
+              ) : platformsSubView === 'infra' ? (
+                <InfraProxyFirewallView onNotify={notify} />
+              ) : (
+                <SlaReportsView onNotify={notify} />
+              )}
+            </div>
+          ) : activeTab === 'docker' && dockerSubView === 'backups' ? (
+            <div className="space-y-6">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setDockerSubView('containers')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                >
+                  <Container className="w-3.5 h-3.5" />
+                  Conteneurs &amp; Topologie
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDockerSubView('backups')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  Sauvegardes DB &amp; Volumes
+                </button>
+              </div>
+              <BackupsView repos={repos} onRefreshRepos={refreshAll} onNotify={notify} />
+            </div>
           ) : !activeRepo ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
               <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
@@ -601,16 +731,49 @@ export default function App() {
               )}
 
               {activeTab === 'docker' && (
-                <DockerNetworkView
-                  activeRepo={activeRepo}
-                  onUpdatePolicy={(patch: Partial<SyncPolicy>) =>
-                    runAction('policy', async () => {
-                      await api.updatePolicy(activeRepo.repo.id, patch);
-                      return 'Conteneurs liés mis à jour pour le redémarrage post-sync.';
-                    })
-                  }
-                  onNotify={notify}
-                />
+                <div className="space-y-6">
+                  <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setDockerSubView('containers')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        dockerSubView === 'containers'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Container className="w-3.5 h-3.5" />
+                      Conteneurs &amp; Topologie
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDockerSubView('backups')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        dockerSubView === 'backups'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      Sauvegardes DB &amp; Volumes
+                    </button>
+                  </div>
+
+                  {dockerSubView === 'containers' ? (
+                    <DockerNetworkView
+                      activeRepo={activeRepo}
+                      onUpdatePolicy={(patch: Partial<SyncPolicy>) =>
+                        runAction('policy', async () => {
+                          await api.updatePolicy(activeRepo.repo.id, patch);
+                          return 'Conteneurs liés mis à jour pour le redémarrage post-sync.';
+                        })
+                      }
+                      onNotify={notify}
+                    />
+                  ) : (
+                    <BackupsView repos={repos} onRefreshRepos={refreshAll} onNotify={notify} />
+                  )}
+                </div>
               )}
 
               {activeTab === 'files' && (

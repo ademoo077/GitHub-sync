@@ -11,6 +11,20 @@ const execFileAsync = promisify(execFile);
 
 const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
 const PLATFORMS_FILE = path.join(WORKSPACES_ROOT, 'platforms.json');
+const SLA_HISTORY_FILE = path.join(WORKSPACES_ROOT, 'sla-history.json');
+
+export interface SlaProbeSample {
+  platformId: string;
+  platformName: string;
+  timestamp: string;
+  reachable: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  tlsValid: boolean | null;
+  tlsDaysRemaining: number | null;
+  headersPresent: number;
+  headersTotal: number;
+}
 
 export interface SecurityHeaderCheck {
   header: string;
@@ -156,6 +170,45 @@ async function readPlatforms(): Promise<HostedPlatform[]> {
 async function writePlatforms(items: HostedPlatform[]): Promise<void> {
   await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
   await fs.writeFile(PLATFORMS_FILE, JSON.stringify(items, null, 2), 'utf-8');
+}
+
+async function appendSlaSample(platform: HostedPlatform, probe: PlatformProbeResult): Promise<void> {
+  try {
+    await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
+    let samples: SlaProbeSample[] = [];
+    try {
+      const raw = await fs.readFile(SLA_HISTORY_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) samples = parsed;
+    } catch {
+      samples = [];
+    }
+
+    const cutoff = Date.now() - 31 * 24 * 60 * 60 * 1000;
+    const sample: SlaProbeSample = {
+      platformId: platform.id,
+      platformName: platform.name,
+      timestamp: probe.checkedAt,
+      reachable: probe.reachable,
+      statusCode: probe.statusCode,
+      latencyMs: probe.latencyMs,
+      tlsValid: probe.tlsValid,
+      tlsDaysRemaining: probe.tlsDaysRemaining,
+      headersPresent: probe.headers.filter((h) => h.present).length,
+      headersTotal: probe.headers.length,
+    };
+
+    const filtered = samples
+      .filter((s) => {
+        const ts = Date.parse(s.timestamp);
+        return !Number.isNaN(ts) && ts >= cutoff;
+      })
+      .slice(-9999);
+    filtered.push(sample);
+    await fs.writeFile(SLA_HISTORY_FILE, JSON.stringify(filtered), 'utf-8');
+  } catch {
+    // Non-fatal if history write fails
+  }
 }
 
 async function inspectTls(hostname: string, port: number): Promise<{
@@ -312,6 +365,7 @@ export async function listPlatforms(): Promise<HostedPlatform[]> {
   };
   initial.lastProbe = await runProbe(initial.url);
   await writePlatforms([initial]);
+  await appendSlaSample(initial, initial.lastProbe);
   return [initial];
 }
 
@@ -338,6 +392,7 @@ export async function addPlatform(input: {
 
   const list = await listPlatforms();
   await writePlatforms([item, ...list]);
+  await appendSlaSample(item, probe);
   return item;
 }
 
@@ -347,6 +402,7 @@ export async function probePlatform(id: string): Promise<HostedPlatform> {
   if (!target) throw new Error('Plateforme introuvable.');
   target.lastProbe = await runProbe(target.url);
   await writePlatforms(list);
+  await appendSlaSample(target, target.lastProbe);
   return target;
 }
 

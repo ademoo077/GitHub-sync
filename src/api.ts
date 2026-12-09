@@ -1,12 +1,23 @@
 import type {
   AuthSessionState,
+  BackupRecord,
+  BackupsOverview,
+  BackupScheduleFreq,
+  BackupTarget,
+  BackupTargetType,
   DockerActionLog,
   DockerOverview,
+  FirewallRule,
   HostedPlatform,
+  InfraOverview,
   PostPullAction,
+  ProxyConfigTestResult,
+  ProxyRouteItem,
   RepoFileEntry,
   RepoStatusDetail,
   SecurityAuditSummary,
+  SlaDashboardSummary,
+  SlaPeriod,
   SyncLogEntry,
   SyncPolicy,
   SyncStrategy,
@@ -46,6 +57,32 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     throw new Error(data.error || `Erreur HTTP ${res.status}`);
   }
   return data as T;
+}
+
+async function downloadWithAuth(url: string, fallbackName: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+  const res = await fetch(url, { headers });
+  if (res.status === 401) {
+    inMemoryAuthToken = null;
+    unauthorizedHandler?.();
+    throw new Error('Session expirée. Veuillez vous reconnecter.');
+  }
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody.error || `Téléchargement refusé (${res.status})`);
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
 }
 
 export const api = {
@@ -193,4 +230,128 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ targetId, action }),
     }),
+
+  // Reverse Proxy, Certbot SSL & Firewall
+  getInfraOverview: () => request<InfraOverview>('/api/infra/overview'),
+
+  addProxyRoute: (payload: {
+    domain: string;
+    upstream: string;
+    engine?: 'nginx' | 'traefik';
+    tlsEnabled?: boolean;
+    redirectHttps?: boolean;
+  }) =>
+    request<{ route: ProxyRouteItem }>('/api/infra/proxy/routes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  removeProxyRoute: (id: string) =>
+    request<{ ok: boolean }>(`/api/infra/proxy/routes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  testProxyConfig: () =>
+    request<{ result: ProxyConfigTestResult }>('/api/infra/proxy/test', {
+      method: 'POST',
+    }),
+
+  runCertbotRenewCheck: () =>
+    request<{ certbotStatus: InfraOverview['certbotStatus'] }>('/api/infra/certbot/renew-check', {
+      method: 'POST',
+    }),
+
+  addFirewallRule: (payload: {
+    port: number;
+    protocol: 'tcp' | 'udp' | 'any';
+    action: 'ALLOW' | 'DENY' | 'LIMIT';
+    from?: string;
+    comment?: string;
+  }) =>
+    request<{ rules: FirewallRule[] }>('/api/infra/firewall/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  removeFirewallRule: (id: string) =>
+    request<{ rules: FirewallRule[] }>(`/api/infra/firewall/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Database & Docker Volume Backups
+  getBackupsOverview: () => request<BackupsOverview>('/api/backups'),
+
+  addBackupTarget: (payload: {
+    name: string;
+    type: BackupTargetType;
+    repoId?: string | null;
+    host?: string;
+    port?: number;
+    database?: string;
+    username?: string;
+    password?: string;
+    volumePathOrName?: string;
+    schedule?: BackupScheduleFreq;
+    preDeployBackup?: boolean;
+    retentionCount?: number;
+  }) =>
+    request<{ target: BackupTarget }>('/api/backups/targets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateBackupTarget: (
+    id: string,
+    patch: Partial<Pick<BackupTarget, 'schedule' | 'preDeployBackup' | 'retentionCount' | 'enabled'>>
+  ) =>
+    request<{ target: BackupTarget }>(`/api/backups/targets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  removeBackupTarget: (id: string) =>
+    request<{ ok: boolean }>(`/api/backups/targets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  runBackupNow: (id: string) =>
+    request<{ record: BackupRecord }>(`/api/backups/targets/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
+
+  restoreBackup: (recordId: string) =>
+    request<{ message: string; safetyRecord?: BackupRecord }>(
+      `/api/backups/records/${encodeURIComponent(recordId)}/restore`,
+      { method: 'POST' }
+    ),
+
+  downloadBackupArchive: (recordId: string, fileName: string) =>
+    downloadWithAuth(`/api/backups/records/${encodeURIComponent(recordId)}/download`, fileName),
+
+  deleteBackupRecord: (recordId: string) =>
+    request<{ ok: boolean }>(`/api/backups/records/${encodeURIComponent(recordId)}`, {
+      method: 'DELETE',
+    }),
+
+  // SLA Dashboard & Official Wilaya d'Alger Exports
+  getSlaDashboard: (period: SlaPeriod) =>
+    request<SlaDashboardSummary>(`/api/sla/overview?period=${encodeURIComponent(period)}`),
+
+  probeAllPlatforms: (period: SlaPeriod) =>
+    request<SlaDashboardSummary>('/api/sla/probe-all', {
+      method: 'POST',
+      body: JSON.stringify({ period }),
+    }),
+
+  downloadOfficialCsv: (period: '7d' | '30d') =>
+    downloadWithAuth(
+      `/api/sla/export.csv?period=${period}`,
+      `Rapport-SecOps-SLA-Wilaya-Alger-${period}.csv`
+    ),
+
+  downloadOfficialPdf: (period: '7d' | '30d') =>
+    downloadWithAuth(
+      `/api/sla/export.pdf?period=${period}`,
+      `Rapport-Officiel-SecOps-Wilaya-Alger-${period}.pdf`
+    ),
 };
