@@ -1,0 +1,22 @@
+name: github-sync-console
+
+services:
+  console:
+    build: .
+    container_name: github-sync-console
+    restart: unless-stopped
+    ports:
+      - "8097:8080"
+    environment:
+      - PORT=8080
+      - NODE_ENV=production
+      - ADMIN_USERNAME=${ADMIN_USERNAME}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - SESSION_SECRET=${SESSION_SECRET}
+      - VAULT_MASTER_KEY=${VAULT_MASTER_KEY}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-}
+      - TZ=${TZ:-Africa/Algiers}
+    volumes:
+      - ./data-workspaces:/app/.git-sync-workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
