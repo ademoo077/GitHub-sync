@@ -100,12 +100,32 @@ export interface RepoFileEntry {
   modifiedAt: string;
 }
 
+export type OperatorRole = 'secops-lead' | 'backend-dev';
+
+export interface TeamUserView {
+  id: string;
+  username: string;
+  displayName: string;
+  role: OperatorRole;
+  active: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  envManaged?: boolean;
+}
+
 export type ContainerState = 'running' | 'exited' | 'restarting' | 'paused' | 'created';
+export type TargetArch = 'linux/amd64' | 'linux/arm64' | 'linux/arm/v7';
+
+export interface ContainerEnvVar {
+  key: string;
+  value: string;
+}
 
 export interface DockerContainerInfo {
   id: string;
   shortId: string;
   name: string;
+  serviceName?: string;
   image: string;
   state: ContainerState;
   statusText: string;
@@ -120,6 +140,13 @@ export interface DockerContainerInfo {
     ipAddress: string;
     gateway: string;
   }>;
+  envVars: ContainerEnvVar[];
+  volumes: string[];
+  restartPolicy: string;
+  cpuLimit?: string;
+  memoryLimitMb?: number;
+  healthcheckCmd?: string;
+  command?: string;
   source: 'docker-engine' | 'compose-detected';
   repoName?: string;
 }
@@ -152,17 +179,54 @@ export interface HostNetworkInterface {
 export interface DockerOverview {
   engineMode: 'docker-socket' | 'docker-cli' | 'compose-fallback';
   engineVersion: string | null;
+  buildxAvailable?: boolean;
   lastScanAt: string;
   containers: DockerContainerInfo[];
   networks: DockerNetworkInfo[];
   hostInterfaces: HostNetworkInterface[];
 }
 
+export interface DockerImageInfo {
+  id: string;
+  repository: string;
+  tag: string;
+  platforms: TargetArch[];
+  sizeLabel: string;
+  createdAt: string;
+  repoId: string | null;
+  source: 'docker-engine' | 'buildx-manifest';
+  digest: string;
+  dockerfileSnippet?: string;
+}
+
+export interface DockerBuildResult {
+  image: DockerImageInfo;
+  buildLog: string;
+  mode: 'docker-buildx' | 'docker-build' | 'manifest-validated';
+  generatedFiles: string[];
+}
+
+export interface ContainerUpsertInput {
+  repoId: string;
+  serviceName: string;
+  containerName?: string;
+  image: string;
+  ports?: Array<{ publicPort?: number; privatePort: number; type?: string }>;
+  envVars?: ContainerEnvVar[];
+  volumes?: string[];
+  networks?: string[];
+  restartPolicy?: 'unless-stopped' | 'always' | 'on-failure' | 'no';
+  cpuLimit?: string;
+  memoryLimitMb?: number;
+  healthcheckCmd?: string;
+  command?: string;
+}
+
 export interface DockerActionLog {
   id: string;
   containerId: string;
   containerName: string;
-  action: 'restart' | 'start' | 'stop' | 'auto-restart';
+  action: 'restart' | 'start' | 'stop' | 'auto-restart' | 'create' | 'update' | 'delete' | 'build-image' | 'compose-save';
   mode: 'docker-engine' | 'compose-simulation';
   status: 'success' | 'error';
   message: string;
@@ -235,6 +299,8 @@ export interface AuthSessionState {
   initialized: boolean;
   envManaged: boolean;
   username?: string;
+  role?: OperatorRole;
+  displayName?: string;
   usernameHint?: string;
 }
 
@@ -420,9 +486,12 @@ export interface SlaDashboardSummary {
 }
 
 export type StackTemplateId =
+  | 'nestjs-node'
   | 'nextjs-node'
-  | 'laravel-php'
   | 'python-fastapi'
+  | 'go-microservice'
+  | 'java-springboot'
+  | 'laravel-php'
   | 'postgres-redis'
   | 'wordpress-hardened';
 
@@ -439,6 +508,8 @@ export interface DeployTemplateInfo {
   recommendedCpu: string;
   recommendedMemoryMb: number;
   runtimeImage: string;
+  technologies: string[];
+  targetArchitectures: TargetArch[];
 }
 
 export interface BlueGreenStep {
@@ -468,6 +539,7 @@ export interface PlatformDeploymentRecord {
   hardened: boolean;
   cpuLimit: string;
   memoryLimitMb: number;
+  targetArchitectures?: TargetArch[];
   healthStatus: 'healthy' | 'degraded' | 'rolled-back';
   lastDeployedAt: string;
   createdAt: string;
@@ -556,3 +628,139 @@ export interface MinioSyncLog {
   message: string;
   timestamp: string;
 }
+
+export type MigrationFramework = 'prisma' | 'typeorm' | 'alembic' | 'artisan' | 'flyway';
+export type MigrationAction = 'status' | 'migrate' | 'rollback' | 'seed' | 'init';
+export type DbConsoleEngine = 'postgres' | 'mysql' | 'redis';
+
+export interface MigrationFileEntry {
+  name: string;
+  relativePath: string;
+  sizeBytes: number;
+  applied: boolean;
+}
+
+export interface MigrationHistoryRecord {
+  id: string;
+  repoId: string;
+  framework: MigrationFramework;
+  action: MigrationAction;
+  command: string;
+  mode: 'runtime-cli' | 'workspace-tracker';
+  status: 'success' | 'error';
+  output: string;
+  timestamp: string;
+}
+
+export interface SeedFileEntry {
+  fileName: string;
+  relativePath: string;
+  sizeBytes: number;
+  updatedAt: string;
+  preview: string;
+}
+
+export interface DetectedDbTarget {
+  name: string;
+  engine: DbConsoleEngine;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+}
+
+export interface WorkspaceDbOverview {
+  repoId: string;
+  detectedFrameworks: MigrationFramework[];
+  recommendedFramework: MigrationFramework;
+  migrationFiles: MigrationFileEntry[];
+  seedFiles: SeedFileEntry[];
+  detectedTargets: DetectedDbTarget[];
+  history: MigrationHistoryRecord[];
+  availableClis: {
+    prisma: boolean;
+    alembic: boolean;
+    php: boolean;
+    flyway: boolean;
+    psql: boolean;
+    mysql: boolean;
+    redisCli: boolean;
+  };
+}
+
+export interface DbConsoleResult {
+  engine: DbConsoleEngine;
+  mode: 'live-db' | 'workspace-sandbox';
+  durationMs: number;
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
+  rawOutput: string;
+}
+
+export interface ContainerMetricSnapshot {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  cpuPercent: number;
+  memoryUsedMb: number;
+  memoryLimitMb: number;
+  memoryPercent: number;
+  netRxKb: number;
+  netTxKb: number;
+  pids: number;
+  uptimeText: string;
+  source: 'docker-stats' | 'host-telemetry';
+}
+
+export interface ObservabilityMetricsResponse {
+  collectedAt: string;
+  host: {
+    cpuCount: number;
+    loadAvg1m: number;
+    memoryTotalMb: number;
+    memoryUsedMb: number;
+    memoryUsedPct: number;
+    uptimeSeconds: number;
+  };
+  containers: ContainerMetricSnapshot[];
+}
+
+export interface ContainerExecResult {
+  containerName: string;
+  command: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  mode: 'docker-exec' | 'workspace-sandbox';
+}
+
+export interface OpenApiEndpointItem {
+  method: string;
+  path: string;
+  summary: string;
+  tags: string[];
+}
+
+export interface OpenApiInspectResult {
+  found: boolean;
+  fileName: string | null;
+  title: string;
+  version: string;
+  serverUrl: string;
+  endpoints: OpenApiEndpointItem[];
+  rawSnippet: string;
+}
+
+export interface ApiTestResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  latencyMs: number;
+  sizeBytes: number;
+  headers: Record<string, string>;
+  body: string;
+  isJson: boolean;
+}
+

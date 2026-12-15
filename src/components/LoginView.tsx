@@ -15,13 +15,17 @@ import {
   User,
 } from 'lucide-react';
 import { api, setAuthToken } from '../api';
-import type { AuthSessionState } from '../types';
+import type { AuthSessionState, OperatorRole } from '../types';
 
 interface LoginViewProps {
   sessionState: AuthSessionState;
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onAuthenticated: (username: string) => void;
+  onAuthenticated: (session: {
+    username: string;
+    role: OperatorRole;
+    displayName: string;
+  }) => void;
 }
 
 function evaluatePasswordStrength(pwd: string): {
@@ -113,7 +117,11 @@ export function LoginView({
         ? await api.setupOperator(username.trim(), password)
         : await api.login(username.trim(), password);
       setAuthToken(res.token);
-      onAuthenticated(res.username);
+      onAuthenticated({
+        username: res.username,
+        role: res.role,
+        displayName: res.displayName,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentification refusée.');
     } finally {
@@ -363,12 +371,12 @@ export function LoginView({
         <div className="w-full max-w-md mx-auto my-8 space-y-6">
           <div className="space-y-2">
             <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {isSetupMode ? 'Initialisation de l’accès opérateur' : 'Connexion à la console'}
+              {isSetupMode ? 'Initialisation Responsable SecOps' : 'Connexion à la console'}
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
               {isSetupMode
-                ? 'Premier démarrage détecté. Définissez vos identifiants administrateur pour verrouiller l’accès aux dépôts et conteneurs.'
-                : 'Authentifiez-vous pour accéder au suivi des plateformes, à la synchronisation Git et au contrôle Docker.'}
+                ? 'Premier démarrage détecté. Créez le compte principal Responsable Sécurité & Déploiement (vous pourrez ensuite créer des comptes Développeur Backend).'
+                : 'Authentifiez-vous en tant que Responsable SecOps ou Développeur Backend pour accéder à votre espace de travail.'}
             </p>
           </div>
 

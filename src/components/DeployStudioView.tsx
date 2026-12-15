@@ -28,6 +28,7 @@ import type {
   MinioConfigView,
   MinioSyncLog,
   NodeRole,
+  OperatorRole,
   PlatformDeploymentRecord,
   RepoStatusDetail,
   RuntimeHardeningReportItem,
@@ -41,6 +42,7 @@ import type {
 export type DeploySubView = 'catalog' | 'bluegreen' | 'vault' | 'nodes';
 
 interface DeployStudioViewProps {
+  userRole: OperatorRole;
   repos: RepoStatusDetail[];
   activeRepoId: string;
   subView: DeploySubView;
@@ -56,6 +58,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function DeployStudioView({
+  userRole,
   repos,
   activeRepoId,
   subView,
@@ -63,6 +66,7 @@ export function DeployStudioView({
   onRefreshRepos,
   onNotify,
 }: DeployStudioViewProps) {
+  const isSecOpsLead = userRole === 'secops-lead';
   const [templates, setTemplates] = useState<DeployTemplateInfo[]>([]);
   const [deployments, setDeployments] = useState<PlatformDeploymentRecord[]>([]);
   const [hardeningItems, setHardeningItems] = useState<RuntimeHardeningReportItem[]>([]);
@@ -73,7 +77,7 @@ export function DeployStudioView({
 
   // Deploy Wizard State
   const [sourceMode, setSourceMode] = useState<'template' | 'github'>('template');
-  const [selectedTemplate, setSelectedTemplate] = useState<StackTemplateId>('nextjs-node');
+  const [selectedTemplate, setSelectedTemplate] = useState<StackTemplateId>('nestjs-node');
   const [githubUrl, setGithubUrl] = useState('');
   const [githubBranch, setGithubBranch] = useState('main');
   const [githubToken, setGithubToken] = useState('');
@@ -136,7 +140,7 @@ export function DeployStudioView({
         api.listDeployments(),
         api.inspectRuntimeHardening(),
         api.listServerNodes(),
-        api.getMinioOverview(),
+        isSecOpsLead ? api.getMinioOverview() : Promise.resolve(null),
       ]);
       setTemplates(tplRes.templates);
       setDeployments(depRes.deployments);
@@ -147,23 +151,34 @@ export function DeployStudioView({
           nodeRes.nodes.some((n) => n.id === prev) ? prev : nodeRes.nodes[0].id
         );
       }
-      setMinioConfig(s3Res.config);
-      setMinioLogs(s3Res.syncLogs);
-      setMinioEndpoint(s3Res.config.endpointUrl);
-      setMinioBucket(s3Res.config.bucket);
-      setMinioRegion(s3Res.config.region);
-      setMinioAccess(s3Res.config.accessKey);
-      setMinioAutoSync(s3Res.config.autoSyncBackups);
+      if (s3Res) {
+        setMinioConfig(s3Res.config);
+        setMinioLogs(s3Res.syncLogs);
+        setMinioEndpoint(s3Res.config.endpointUrl);
+        setMinioBucket(s3Res.config.bucket);
+        setMinioRegion(s3Res.config.region);
+        setMinioAccess(s3Res.config.accessKey);
+        setMinioAutoSync(s3Res.config.autoSyncBackups);
+      } else {
+        setMinioConfig(null);
+        setMinioLogs([]);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Erreur chargement studio déploiement', true);
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [isSecOpsLead, onNotify]);
 
   useEffect(() => {
     void loadCoreData();
   }, [loadCoreData]);
+
+  useEffect(() => {
+    if (!isSecOpsLead && subView === 'nodes') {
+      onChangeSubView('catalog');
+    }
+  }, [isSecOpsLead, onChangeSubView, subView]);
 
   useEffect(() => {
     if (!vaultRepoId && repos.length > 0) {
@@ -482,11 +497,14 @@ export function DeployStudioView({
     { key: 'catalog', label: 'Déploiement 1-Clic', icon: Rocket },
     { key: 'bluegreen', label: 'Blue/Green & Durcissement', icon: ArrowRightLeft },
     { key: 'vault', label: 'Coffre .env & Anti-Fuite', icon: Lock },
-    { key: 'nodes', label: 'Multi-Serveurs & MinIO S3', icon: Server },
+    ...(isSecOpsLead
+      ? [{ key: 'nodes' as const, label: 'Multi-Serveurs & MinIO S3', icon: Server }]
+      : []),
   ];
 
   const hardenedCount = hardeningItems.filter((i) => i.score === 100).length;
   const onlineNodesCount = nodes.filter((n) => n.status === 'online').length;
+  const effectiveSubView: DeploySubView = !isSecOpsLead && subView === 'nodes' ? 'catalog' : subView;
 
   return (
     <div className="space-y-6">
@@ -495,10 +513,10 @@ export function DeployStudioView({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              Orchestrateur Multi-Plateforme &amp; Contrôle Serveurs
+              Orchestrateur Multi-Plateforme &amp; Production Backend
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Déploiement 1-clic durci, bascule Zero-Downtime Blue/Green, coffre chiffré .env et réplication souveraine MinIO.
+              Déploiement multi-stacks (NestJS, FastAPI, Go, Spring Boot, Laravel, Next.js), bascule Zero-Downtime Blue/Green et coffre chiffré .env.
             </p>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-right font-mono tabular-nums">
@@ -520,12 +538,21 @@ export function DeployStudioView({
                 {onlineNodesCount}/{nodes.length}
               </div>
             </div>
-            <div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Stockage MinIO</div>
-              <div className="text-base font-bold text-slate-900 dark:text-slate-100">
-                {minioConfig?.configured ? 'Actif' : 'À configurer'}
+            {isSecOpsLead ? (
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Stockage MinIO</div>
+                <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {minioConfig?.configured ? 'Actif' : 'À configurer'}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Stacks prêtes</div>
+                <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {templates.length}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -554,7 +581,7 @@ export function DeployStudioView({
 
       {loading ? (
         <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
-      ) : subView === 'catalog' ? (
+      ) : effectiveSubView === 'catalog' ? (
         <div className="space-y-6">
           {/* Source Selector & Stack Catalog */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-6 space-y-5">
@@ -564,7 +591,7 @@ export function DeployStudioView({
                   1. Choisir la source ou le modèle de plateforme
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Génère automatiquement docker-compose.yml durci, route proxy Nginx/Traefik, cible de sauvegarde DB et coffre .env.
+                  Génère automatiquement le code starter, Dockerfile multi-stage, docker-bake.hcl (multi-arch), docker-compose.yml durci et coffre .env.
                 </p>
               </div>
               <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800">
@@ -577,7 +604,7 @@ export function DeployStudioView({
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Catalogue (5 Stacks)
+                  Catalogue ({templates.length} Stacks)
                 </button>
                 <button
                   type="button"
@@ -594,7 +621,7 @@ export function DeployStudioView({
             </div>
 
             {sourceMode === 'template' ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
                 {templates.map((tpl) => {
                   const selected = selectedTemplate === tpl.id;
                   return (
@@ -602,29 +629,41 @@ export function DeployStudioView({
                       key={tpl.id}
                       type="button"
                       onClick={() => handleTemplateSelect(tpl)}
-                      className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                      className={`text-left p-4 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between ${
                         selected
                           ? 'border-cyan-500 bg-cyan-50/70 dark:bg-cyan-950/25'
                           : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50/60 dark:bg-[#06090F]/70'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                          {tpl.name}
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                            {tpl.name}
+                          </div>
+                          <span className="text-[11px] font-mono text-cyan-700 dark:text-cyan-400 tabular-nums shrink-0">
+                            :{tpl.defaultPort}
+                          </span>
                         </div>
-                        <span className="text-[11px] font-mono text-cyan-700 dark:text-cyan-400 tabular-nums">
-                          :{tpl.defaultPort}
-                        </span>
+                        <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {tpl.stackLabel}
+                        </div>
+                        <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {tpl.description}
+                        </p>
+                        {tpl.technologies.length > 0 && (
+                          <div className="mt-2 text-[11px] font-mono text-cyan-700/90 dark:text-cyan-300/90">
+                            {tpl.technologies.join(' · ')}
+                          </div>
+                        )}
                       </div>
-                      <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {tpl.stackLabel}
-                      </div>
-                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {tpl.description}
-                      </p>
-                      <div className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span>{tpl.runtimeImage}</span>
-                        <span>{tpl.recommendedCpu} vCPU · {tpl.recommendedMemoryMb} Mo</span>
+                      <div className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate">{tpl.runtimeImage}</span>
+                          <span className="shrink-0">{tpl.recommendedCpu} vCPU · {tpl.recommendedMemoryMb} Mo</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                          Arch: {tpl.targetArchitectures.map((a) => a.replace('linux/', '')).join(' · ')}
+                        </div>
                       </div>
                     </button>
                   );
@@ -856,7 +895,7 @@ export function DeployStudioView({
             </section>
           )}
         </div>
-      ) : subView === 'bluegreen' ? (
+      ) : effectiveSubView === 'bluegreen' ? (
         <div className="space-y-6">
           {/* Blue / Green Zero-Downtime Deployments */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-6 space-y-4">
@@ -920,6 +959,14 @@ export function DeployStudioView({
                             <span>Quotas: {dep.cpuLimit} vCPU / {dep.memoryLimitMb} Mo</span>
                             <span>·</span>
                             <span>{dep.environment}</span>
+                            {dep.targetArchitectures && dep.targetArchitectures.length > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>
+                                  {dep.targetArchitectures.map((a) => a.replace('linux/', '')).join('+')}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -1132,7 +1179,7 @@ export function DeployStudioView({
             )}
           </section>
         </div>
-      ) : subView === 'vault' ? (
+      ) : effectiveSubView === 'vault' ? (
         <div className="space-y-6">
           {/* Encrypted .env Vault */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-6 space-y-5">

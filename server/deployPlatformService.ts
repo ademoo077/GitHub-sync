@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { addBackupTarget, runPreDeployBackupsForRepo } from './backupService.ts';
+import { getDockerfilePreset, type TargetArch } from './dockerService.ts';
 import {
   materializeRuntimeEnvFile,
   setVaultEntry,
@@ -22,9 +23,12 @@ const DEPLOYMENTS_FILE = path.join(INFRA_DIR, 'deployments.json');
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
 export type StackTemplateId =
+  | 'nestjs-node'
   | 'nextjs-node'
-  | 'laravel-php'
   | 'python-fastapi'
+  | 'go-microservice'
+  | 'java-springboot'
+  | 'laravel-php'
   | 'postgres-redis'
   | 'wordpress-hardened';
 
@@ -39,6 +43,8 @@ export interface DeployTemplateInfo {
   recommendedCpu: string;
   recommendedMemoryMb: number;
   runtimeImage: string;
+  technologies: string[];
+  targetArchitectures: TargetArch[];
 }
 
 export interface BlueGreenStep {
@@ -68,6 +74,7 @@ export interface PlatformDeploymentRecord {
   hardened: boolean;
   cpuLimit: string;
   memoryLimitMb: number;
+  targetArchitectures?: TargetArch[];
   healthStatus: 'healthy' | 'degraded' | 'rolled-back';
   lastDeployedAt: string;
   createdAt: string;
@@ -95,8 +102,78 @@ export interface RuntimeHardeningReportItem {
 
 const TEMPLATES: DeployTemplateInfo[] = [
   {
+    id: 'nestjs-node',
+    name: 'NestJS / API TypeScript',
+    stackLabel: 'Node 20 Alpine + PostgreSQL 16 + Redis 7',
+    description: 'Architecture modulaire TypeScript (REST/GraphQL/WebSockets), OpenAPI natif, cache Redis et build multi-arch.',
+    defaultPort: 3000,
+    healthPath: '/health',
+    dbEngine: 'postgres',
+    recommendedCpu: '1.0',
+    recommendedMemoryMb: 1024,
+    runtimeImage: 'node:20-alpine',
+    technologies: ['NestJS', 'TypeScript', 'PostgreSQL', 'Redis', 'Buildx'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
+  },
+  {
+    id: 'python-fastapi',
+    name: 'Python FastAPI / Django',
+    stackLabel: 'Python 3.12 + Uvicorn + PostgreSQL 16 + Redis',
+    description: 'Microservice API REST async ou portail Django ASGI avec worker non-root, OpenAPI et base PostgreSQL.',
+    defaultPort: 8000,
+    healthPath: '/health',
+    dbEngine: 'postgres',
+    recommendedCpu: '1.0',
+    recommendedMemoryMb: 1024,
+    runtimeImage: 'python:3.12-slim',
+    technologies: ['FastAPI', 'Uvicorn', 'Pydantic', 'PostgreSQL', 'Redis'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
+  },
+  {
+    id: 'go-microservice',
+    name: 'Go Microservice (Gin/Fiber)',
+    stackLabel: 'Go 1.23 Distroless + PostgreSQL 16 + Redis',
+    description: 'Binaire statique haute performance compilé multi-architecture (x86_64 & ARM64) sur image Distroless.',
+    defaultPort: 8080,
+    healthPath: '/health',
+    dbEngine: 'postgres',
+    recommendedCpu: '0.5',
+    recommendedMemoryMb: 512,
+    runtimeImage: 'gcr.io/distroless/static-debian12:nonroot',
+    technologies: ['Go 1.23', 'Distroless', 'gRPC/REST', 'PostgreSQL', 'ARM64'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64', 'linux/arm/v7'],
+  },
+  {
+    id: 'java-springboot',
+    name: 'Java / Spring Boot 3',
+    stackLabel: 'JDK 21 Alpine + Actuator + PostgreSQL 16',
+    description: 'Backend entreprise JVM 21 avec Spring Web, Actuator /actuator/health, Maven multi-stage et PostgreSQL.',
+    defaultPort: 8080,
+    healthPath: '/actuator/health',
+    dbEngine: 'postgres',
+    recommendedCpu: '2.0',
+    recommendedMemoryMb: 2048,
+    runtimeImage: 'eclipse-temurin:21-jre-alpine',
+    technologies: ['Spring Boot 3', 'Java 21', 'Maven', 'Actuator', 'PostgreSQL'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
+  },
+  {
+    id: 'laravel-php',
+    name: 'Laravel / PHP 8.3',
+    stackLabel: 'PHP-FPM 8.3 + MariaDB 11 + Redis',
+    description: 'Application métier PHP/Laravel durcie derrière Nginx FastCGI avec cache Redis, files d’attente et MariaDB.',
+    defaultPort: 8000,
+    healthPath: '/health',
+    dbEngine: 'mysql',
+    recommendedCpu: '1.0',
+    recommendedMemoryMb: 1024,
+    runtimeImage: 'php:8.3-fpm-alpine',
+    technologies: ['Laravel', 'PHP 8.3', 'MariaDB 11', 'Redis', 'Nginx'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
+  },
+  {
     id: 'nextjs-node',
-    name: 'Node.js / Next.js',
+    name: 'Node.js / Next.js Full-Stack',
     stackLabel: 'Node 20 Alpine + PostgreSQL 16',
     description: 'Portail web SSR/API sécurisé avec build multi-étape, /health natif et base PostgreSQL isolée.',
     defaultPort: 3000,
@@ -105,30 +182,8 @@ const TEMPLATES: DeployTemplateInfo[] = [
     recommendedCpu: '1.0',
     recommendedMemoryMb: 1024,
     runtimeImage: 'node:20-alpine',
-  },
-  {
-    id: 'laravel-php',
-    name: 'Laravel / PHP 8.3',
-    stackLabel: 'PHP-FPM 8.3 + MariaDB 11 + Redis',
-    description: 'Application métier PHP/Laravel durcie derrière Nginx FastCGI avec cache Redis et base MariaDB.',
-    defaultPort: 8000,
-    healthPath: '/health',
-    dbEngine: 'mysql',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'php:8.3-fpm-alpine',
-  },
-  {
-    id: 'python-fastapi',
-    name: 'Python FastAPI / Django',
-    stackLabel: 'Python 3.12 + Uvicorn + PostgreSQL 16',
-    description: 'Microservice API REST ou portail Django ASGI avec worker non-root et base PostgreSQL chiffrable.',
-    defaultPort: 8000,
-    healthPath: '/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'python:3.12-slim',
+    technologies: ['Next.js', 'Node 20', 'SSR', 'PostgreSQL'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
   },
   {
     id: 'postgres-redis',
@@ -141,6 +196,8 @@ const TEMPLATES: DeployTemplateInfo[] = [
     recommendedCpu: '2.0',
     recommendedMemoryMb: 2048,
     runtimeImage: 'postgres:16-alpine',
+    technologies: ['PostgreSQL 16', 'Redis 7', 'Réseau Isolé'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
   },
   {
     id: 'wordpress-hardened',
@@ -153,6 +210,8 @@ const TEMPLATES: DeployTemplateInfo[] = [
     recommendedCpu: '1.0',
     recommendedMemoryMb: 1024,
     runtimeImage: 'wordpress:6-php8.3-fpm-alpine',
+    technologies: ['WordPress 6', 'PHP 8.3', 'MariaDB 11', 'CSP/HSTS'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
   },
 ];
 
@@ -486,6 +545,7 @@ export async function deployPlatform(input: {
           template: template.id,
           port: template.defaultPort,
           healthPath: template.healthPath,
+          architectures: template.targetArchitectures,
           blueGreen: true,
         },
         null,
@@ -493,6 +553,90 @@ export async function deployPlatform(input: {
       ) + '\n',
       'utf-8'
     );
+
+    // Write multi-stage Dockerfile & docker-bake.hcl for multi-platform builds
+    const presetKey =
+      template.id === 'nestjs-node' || template.id === 'nextjs-node'
+        ? 'nestjs'
+        : template.id;
+    await fs.writeFile(
+      path.join(repoDir, 'Dockerfile'),
+      getDockerfilePreset(presetKey),
+      'utf-8'
+    );
+    await fs.writeFile(
+      path.join(repoDir, 'docker-bake.hcl'),
+      `group "default" {\n  targets = ["app"]\n}\n\ntarget "app" {\n  context    = "."\n  dockerfile = "Dockerfile"\n  platforms  = [${template.targetArchitectures.map((a) => `"${a}"`).join(', ')}]\n  tags       = ["${slug}:v1.0.0", "${slug}:latest"]\n}\n`,
+      'utf-8'
+    );
+
+    // Scaffold real backend starter files per stack
+    if (template.id === 'nestjs-node' || template.id === 'nextjs-node') {
+      await fs.mkdir(path.join(repoDir, 'src'), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: slug,
+            version: '1.0.0',
+            scripts: { build: 'tsc', start: 'node dist/main.js' },
+            dependencies: { express: '^5.0.0' },
+          },
+          null,
+          2
+        ) + '\n',
+        'utf-8'
+      );
+      await fs.writeFile(
+        path.join(repoDir, 'src', 'main.ts'),
+        `import http from 'node:http';\n\nconst port = Number(process.env.PORT || ${template.defaultPort});\nconst server = http.createServer((req, res) => {\n  if (req.url === '${template.healthPath}') {\n    res.writeHead(200, { 'Content-Type': 'application/json' });\n    res.end(JSON.stringify({ status: 'ok', service: '${slug}', arch: process.arch }));\n    return;\n  }\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({ service: '${name}', stack: '${template.id}' }));\n});\nserver.listen(port, '0.0.0.0');\n`,
+        'utf-8'
+      );
+    } else if (template.id === 'python-fastapi') {
+      await fs.mkdir(path.join(repoDir, 'app'), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, 'requirements.txt'),
+        'fastapi>=0.115.0\nuvicorn[standard]>=0.30.0\npsycopg[binary]>=3.2.0\nredis>=5.0.0\n',
+        'utf-8'
+      );
+      await fs.writeFile(
+        path.join(repoDir, 'app', 'main.py'),
+        `import platform\nfrom fastapi import FastAPI\n\napp = FastAPI(title="${name}")\n\n@app.get("${template.healthPath}")\ndef health():\n    return {"status": "ok", "service": "${slug}", "arch": platform.machine()}\n\n@app.get("/api/v1/info")\ndef info():\n    return {"service": "${name}", "stack": "fastapi"}\n`,
+        'utf-8'
+      );
+    } else if (template.id === 'go-microservice') {
+      await fs.mkdir(path.join(repoDir, 'cmd', 'server'), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, 'go.mod'),
+        `module ${slug}\n\ngo 1.23\n`,
+        'utf-8'
+      );
+      await fs.writeFile(
+        path.join(repoDir, 'cmd', 'server', 'main.go'),
+        `package main\n\nimport (\n\t"encoding/json"\n\t"net/http"\n\t"os"\n\t"runtime"\n)\n\nfunc main() {\n\tport := os.Getenv("PORT")\n\tif port == "" {\n\t\tport = "${template.defaultPort}"\n\t}\n\thttp.HandleFunc("${template.healthPath}", func(w http.ResponseWriter, r *http.Request) {\n\t\tw.Header().Set("Content-Type", "application/json")\n\t\t_ = json.NewEncoder(w).Encode(map[string]string{\n\t\t\t"status": "ok",\n\t\t\t"service": "${slug}",\n\t\t\t"arch": runtime.GOARCH,\n\t\t})\n\t})\n\t_ = http.ListenAndServe(":"+port, nil)\n}\n`,
+        'utf-8'
+      );
+    } else if (template.id === 'java-springboot') {
+      const pkgDir = path.join(repoDir, 'src', 'main', 'java', 'dz', 'wilaya', 'service');
+      await fs.mkdir(pkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, 'pom.xml'),
+        `<project xmlns="http://maven.apache.org/POM/4.0.0">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>dz.wilaya</groupId>\n  <artifactId>${slug}</artifactId>\n  <version>1.0.0</version>\n  <parent>\n    <groupId>org.springframework.boot</groupId>\n    <artifactId>spring-boot-starter-parent</artifactId>\n    <version>3.3.5</version>\n  </parent>\n  <properties><java.version>21</java.version></properties>\n  <dependencies>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>\n    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId></dependency>\n  </dependencies>\n</project>\n`,
+        'utf-8'
+      );
+      await fs.writeFile(
+        path.join(pkgDir, 'Application.java'),
+        `package dz.wilaya.service;\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RestController;\nimport java.util.Map;\n\n@SpringBootApplication\n@RestController\npublic class Application {\n  public static void main(String[] args) {\n    SpringApplication.run(Application.class, args);\n  }\n  @GetMapping("/api/v1/status")\n  public Map<String, String> status() {\n    return Map.of("service", "${slug}", "arch", System.getProperty("os.arch"));\n  }\n}\n`,
+        'utf-8'
+      );
+    } else if (template.id === 'laravel-php') {
+      await fs.mkdir(path.join(repoDir, 'routes'), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, 'routes', 'api.php'),
+        `<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('${template.healthPath}', function () {\n    return response()->json(['status' => 'ok', 'service' => '${slug}', 'php' => PHP_VERSION]);\n});\n`,
+        'utf-8'
+      );
+    }
   }
 
   // Commit provisioned infra manifests cleanly if local repo
@@ -622,6 +766,7 @@ export async function deployPlatform(input: {
     hardened: hardenRuntime,
     cpuLimit,
     memoryLimitMb,
+    targetArchitectures: template.targetArchitectures,
     healthStatus: 'healthy',
     lastDeployedAt: now,
     createdAt: now,

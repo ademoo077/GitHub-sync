@@ -1,19 +1,32 @@
 import type {
+  ApiTestResponse,
   AuthSessionState,
   BackupRecord,
   BackupsOverview,
   BackupScheduleFreq,
   BackupTarget,
   BackupTargetType,
+  ContainerExecResult,
+  ContainerUpsertInput,
+  DbConsoleEngine,
+  DbConsoleResult,
   DeployTemplateInfo,
   DockerActionLog,
+  DockerBuildResult,
+  DockerImageInfo,
   DockerOverview,
   FirewallRule,
   HostedPlatform,
   InfraOverview,
+  MigrationAction,
+  MigrationFramework,
+  MigrationHistoryRecord,
   MinioConfigView,
   MinioSyncLog,
   NodeRole,
+  ObservabilityMetricsResponse,
+  OpenApiInspectResult,
+  OperatorRole,
   PlatformDeploymentRecord,
   PostPullAction,
   ProxyConfigTestResult,
@@ -23,6 +36,7 @@ import type {
   RuntimeHardeningReportItem,
   SecretScanResult,
   SecurityAuditSummary,
+  SeedFileEntry,
   ServerNode,
   SlaDashboardSummary,
   SlaPeriod,
@@ -30,8 +44,11 @@ import type {
   SyncLogEntry,
   SyncPolicy,
   SyncStrategy,
+  TargetArch,
+  TeamUserView,
   VaultEntryView,
   VaultEnvironment,
+  WorkspaceDbOverview,
 } from './types';
 
 // Hold Bearer session token strictly in JS memory (never localStorage/sessionStorage)
@@ -100,18 +117,49 @@ export const api = {
   getAuthSession: () => request<AuthSessionState>('/api/auth/session'),
 
   setupOperator: (username: string, password: string) =>
-    request<{ token: string; username: string }>('/api/auth/setup', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
+    request<{ token: string; username: string; role: OperatorRole; displayName: string }>(
+      '/api/auth/setup',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }
+    ),
 
   login: (username: string, password: string) =>
-    request<{ token: string; username: string }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
+    request<{ token: string; username: string; role: OperatorRole; displayName: string }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      }
+    ),
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  listTeamUsers: () => request<{ users: TeamUserView[] }>('/api/auth/users'),
+
+  createTeamUser: (payload: {
+    username: string;
+    displayName?: string;
+    password: string;
+    role: OperatorRole;
+  }) =>
+    request<{ user: TeamUserView }>('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTeamUser: (
+    id: string,
+    patch: { displayName?: string; role?: OperatorRole; active?: boolean; password?: string }
+  ) =>
+    request<{ user: TeamUserView }>(`/api/auth/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteTeamUser: (id: string) =>
+    request<{ ok: boolean }>(`/api/auth/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listRepos: () => request<{ repos: RepoStatusDetail[] }>('/api/repos'),
 
@@ -213,6 +261,67 @@ export const api = {
     request<{ logs: string }>(`/api/docker/containers/${encodeURIComponent(id)}/logs`),
 
   getDockerLogs: () => request<{ logs: DockerActionLog[] }>('/api/docker/logs'),
+
+  upsertContainer: (payload: ContainerUpsertInput) =>
+    request<{ overview: DockerOverview; message: string; composePath: string }>(
+      '/api/docker/containers',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  removeContainer: (id: string, repoId?: string) =>
+    request<{ overview: DockerOverview; message: string }>(
+      `/api/docker/containers/${encodeURIComponent(id)}${
+        repoId ? `?repoId=${encodeURIComponent(repoId)}` : ''
+      }`,
+      { method: 'DELETE' }
+    ),
+
+  getWorkspaceCompose: (repoId: string) =>
+    request<{ repoId: string; fileName: string; yaml: string }>(
+      `/api/docker/compose/${encodeURIComponent(repoId)}`
+    ),
+
+  saveWorkspaceCompose: (repoId: string, yaml: string) =>
+    request<{ overview: DockerOverview; message: string }>(
+      `/api/docker/compose/${encodeURIComponent(repoId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ yaml }),
+      }
+    ),
+
+  listDockerImages: () => request<{ images: DockerImageInfo[] }>('/api/docker/images'),
+
+  buildDockerImage: (payload: {
+    repoId: string;
+    imageName: string;
+    tag?: string;
+    platforms?: TargetArch[];
+    dockerfileContent?: string;
+  }) =>
+    request<DockerBuildResult>('/api/docker/images/build', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  removeDockerImage: (id: string) =>
+    request<{ ok: boolean }>(`/api/docker/images/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getWorkspaceDockerfile: (repoId: string) =>
+    request<{
+      repoId: string;
+      exists: boolean;
+      dockerfile: string;
+      dockerBakeHcl: string | null;
+    }>(`/api/docker/dockerfile/${encodeURIComponent(repoId)}`),
+
+  getDockerfilePreset: (stack: string) =>
+    request<{ dockerfile: string }>(`/api/docker/dockerfile-preset/${encodeURIComponent(stack)}`),
 
   listPlatforms: () => request<{ platforms: HostedPlatform[] }>('/api/platforms'),
 
@@ -513,5 +622,152 @@ export const api = {
       '/api/storage/minio/sync',
       { method: 'POST' }
     ),
+
+  // Database Migrations, Seeds & SQL/Redis Console
+  getDbStudioOverview: (repoId: string, framework?: MigrationFramework) =>
+    request<WorkspaceDbOverview>(
+      `/api/db-studio/${encodeURIComponent(repoId)}${
+        framework ? `?framework=${encodeURIComponent(framework)}` : ''
+      }`
+    ),
+
+  runDbMigration: (repoId: string, framework: MigrationFramework, action: MigrationAction) =>
+    request<{ record: MigrationHistoryRecord; overview: WorkspaceDbOverview }>(
+      `/api/db-studio/${encodeURIComponent(repoId)}/migrations`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ framework, action }),
+      }
+    ),
+
+  saveDbSeed: (repoId: string, fileName: string, content: string) =>
+    request<{ seedFiles: SeedFileEntry[] }>(`/api/db-studio/${encodeURIComponent(repoId)}/seeds`, {
+      method: 'PUT',
+      body: JSON.stringify({ fileName, content }),
+    }),
+
+  deleteDbSeed: (repoId: string, fileName: string) =>
+    request<{ seedFiles: SeedFileEntry[] }>(
+      `/api/db-studio/${encodeURIComponent(repoId)}/seeds/${encodeURIComponent(fileName)}`,
+      { method: 'DELETE' }
+    ),
+
+  runDbSeed: (
+    repoId: string,
+    fileName: string,
+    conn?: {
+      engine?: DbConsoleEngine;
+      host?: string;
+      port?: number;
+      database?: string;
+      username?: string;
+      password?: string;
+    }
+  ) =>
+    request<DbConsoleResult>(
+      `/api/db-studio/${encodeURIComponent(repoId)}/seeds/${encodeURIComponent(fileName)}/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify(conn || {}),
+      }
+    ),
+
+  runDbConsoleQuery: (payload: {
+    engine: DbConsoleEngine;
+    host?: string;
+    port?: number;
+    database?: string;
+    username?: string;
+    password?: string;
+    query: string;
+  }) =>
+    request<DbConsoleResult>('/api/db-studio/console', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Backend Observability, Exec Terminal, Live Logs & API Tester
+  getObservabilityMetrics: () => request<ObservabilityMetricsResponse>('/api/observability/metrics'),
+
+  execContainerCommand: (containerId: string, command: string) =>
+    request<ContainerExecResult>(
+      `/api/observability/containers/${encodeURIComponent(containerId)}/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ command }),
+      }
+    ),
+
+  streamContainerLogs: (
+    containerId: string,
+    onLine: (line: string) => void,
+    onError?: (msg: string) => void
+  ): (() => void) => {
+    const controller = new AbortController();
+    const headers: Record<string, string> = {};
+    if (inMemoryAuthToken) {
+      headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+    }
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/observability/containers/${encodeURIComponent(containerId)}/logs/stream`,
+          { headers, signal: controller.signal }
+        );
+        if (!res.ok || !res.body) {
+          throw new Error(`Flux logs refusé (${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const dataLine = frame
+              .split('\n')
+              .find((l) => l.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const payload = JSON.parse(dataLine.slice(6)) as { line?: string };
+              if (payload.line) onLine(payload.line);
+            } catch {
+              // ignore malformed SSE frame
+            }
+          }
+        }
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') {
+          onError?.(err instanceof Error ? err.message : 'Flux interrompu');
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  },
+
+  inspectOpenApi: (repoId: string) =>
+    request<OpenApiInspectResult>(`/api/observability/openapi/${encodeURIComponent(repoId)}`),
+
+  scaffoldOpenApi: (repoId: string) =>
+    request<OpenApiInspectResult>(
+      `/api/observability/openapi/${encodeURIComponent(repoId)}/scaffold`,
+      { method: 'POST' }
+    ),
+
+  runApiTest: (payload: {
+    url: string;
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+  }) =>
+    request<ApiTestResponse>('/api/observability/api-test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 

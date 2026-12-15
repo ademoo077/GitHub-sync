@@ -2,8 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+export type OperatorRole = 'secops-lead' | 'backend-dev';
+
 const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const AUTH_FILE = path.join(WORKSPACES_ROOT, 'auth.json');
+const LEGACY_AUTH_FILE = path.join(WORKSPACES_ROOT, 'auth.json');
+const USERS_FILE = path.join(WORKSPACES_ROOT, 'users.json');
 
 // Ephemeral CSPRNG fallback when SESSION_SECRET env var is not configured
 const RUNTIME_SESSION_SECRET = crypto.randomBytes(32);
@@ -16,15 +19,40 @@ function getSessionSecret(): Buffer {
   return RUNTIME_SESSION_SECRET;
 }
 
-interface StoredCredential {
+interface LegacyStoredCredential {
   username: string;
   salt: string;
   passwordHash: string;
   createdAt: string;
 }
 
-interface SessionPayload {
+interface StoredUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  role: OperatorRole;
+  salt: string;
+  passwordHash: string;
+  active: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface TeamUserView {
+  id: string;
+  username: string;
+  displayName: string;
+  role: OperatorRole;
+  active: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  envManaged?: boolean;
+}
+
+export interface SessionPayload {
   sub: string;
+  role: OperatorRole;
+  displayName: string;
   jti: string;
   iat: number;
   exp: number;
@@ -32,6 +60,7 @@ interface SessionPayload {
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const revokedJtis = new Set<string>();
+const userTokenInvalidBefore = new Map<string, number>();
 
 // In-memory brute-force rate limiter keyed by client IP
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -78,16 +107,23 @@ function timingSafeEqualUtf8(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-async function readStoredCredential(): Promise<StoredCredential | null> {
+function getEnvCredential(): { username: string; password: string } | null {
+  const password = process.env.ADMIN_PASSWORD?.trim();
+  if (!password) return null;
+  const username = process.env.ADMIN_USERNAME?.trim() || 'admin';
+  return { username, password };
+}
+
+async function readLegacyCredential(): Promise<LegacyStoredCredential | null> {
   try {
-    const raw = await fs.readFile(AUTH_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<StoredCredential>;
+    const raw = await fs.readFile(LEGACY_AUTH_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<LegacyStoredCredential>;
     if (
       typeof parsed.username === 'string' &&
       typeof parsed.salt === 'string' &&
       typeof parsed.passwordHash === 'string'
     ) {
-      return parsed as StoredCredential;
+      return parsed as LegacyStoredCredential;
     }
     return null;
   } catch {
@@ -95,11 +131,61 @@ async function readStoredCredential(): Promise<StoredCredential | null> {
   }
 }
 
-function getEnvCredential(): { username: string; password: string } | null {
-  const password = process.env.ADMIN_PASSWORD?.trim();
-  if (!password) return null;
-  const username = process.env.ADMIN_USERNAME?.trim() || 'admin';
-  return { username, password };
+async function readUsers(): Promise<StoredUserRecord[]> {
+  try {
+    const raw = await fs.readFile(USERS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (u): u is StoredUserRecord =>
+          Boolean(u) &&
+          typeof u.id === 'string' &&
+          typeof u.username === 'string' &&
+          typeof u.salt === 'string' &&
+          typeof u.passwordHash === 'string' &&
+          (u.role === 'secops-lead' || u.role === 'backend-dev')
+      );
+    }
+  } catch {
+    // Check for legacy single-user auth.json and migrate seamlessly as secops-lead
+    const legacy = await readLegacyCredential();
+    if (legacy) {
+      const migrated: StoredUserRecord = {
+        id: 'user-lead-primary',
+        username: legacy.username,
+        displayName: legacy.username,
+        role: 'secops-lead',
+        salt: legacy.salt,
+        passwordHash: legacy.passwordHash,
+        active: true,
+        createdAt: legacy.createdAt || new Date().toISOString(),
+        lastLoginAt: null,
+      };
+      await writeUsers([migrated]).catch(() => {});
+      return [migrated];
+    }
+  }
+  return [];
+}
+
+async function writeUsers(users: StoredUserRecord[]): Promise<void> {
+  await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
+  await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2), {
+    encoding: 'utf-8',
+    mode: 0o600,
+  });
+}
+
+function toUserView(u: StoredUserRecord): TeamUserView {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    active: u.active,
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt,
+  };
 }
 
 export async function getAuthStatus(): Promise<{
@@ -115,12 +201,13 @@ export async function getAuthStatus(): Promise<{
       usernameHint: envCred.username,
     };
   }
-  const stored = await readStoredCredential();
-  if (stored) {
+  const users = await readUsers();
+  if (users.length > 0) {
+    const lead = users.find((u) => u.role === 'secops-lead' && u.active) || users[0];
     return {
       initialized: true,
       envManaged: false,
-      usernameHint: stored.username,
+      usernameHint: lead?.username,
     };
   }
   return {
@@ -129,10 +216,16 @@ export async function getAuthStatus(): Promise<{
   };
 }
 
-export function issueSessionToken(username: string): string {
+export function issueSessionToken(
+  username: string,
+  role: OperatorRole,
+  displayName: string
+): string {
   const now = Date.now();
   const payload: SessionPayload = {
     sub: username,
+    role,
+    displayName: displayName || username,
     jti: crypto.randomUUID(),
     iat: now,
     exp: now + SESSION_TTL_MS,
@@ -166,17 +259,29 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
   try {
     const payload = JSON.parse(
       Buffer.from(encodedPayload, 'base64url').toString('utf-8')
-    ) as SessionPayload;
+    ) as Partial<SessionPayload>;
     if (
       typeof payload.sub !== 'string' ||
       typeof payload.jti !== 'string' ||
-      typeof payload.exp !== 'number'
+      typeof payload.exp !== 'number' ||
+      typeof payload.iat !== 'number' ||
+      (payload.role !== 'secops-lead' && payload.role !== 'backend-dev')
     ) {
       return null;
     }
     if (Date.now() > payload.exp) return null;
     if (revokedJtis.has(payload.jti)) return null;
-    return payload;
+    const minIat = userTokenInvalidBefore.get(payload.sub);
+    if (minIat && payload.iat < minIat) return null;
+
+    return {
+      sub: payload.sub,
+      role: payload.role,
+      displayName: typeof payload.displayName === 'string' ? payload.displayName : payload.sub,
+      jti: payload.jti,
+      iat: payload.iat,
+      exp: payload.exp,
+    };
   } catch {
     return null;
   }
@@ -192,50 +297,67 @@ export function revokeSessionToken(token: string | undefined | null): void {
   }
 }
 
-export async function setupInitialOperator(
-  rawUsername: string,
-  rawPassword: string
-): Promise<{ token: string; username: string }> {
-  const envCred = getEnvCredential();
-  if (envCred) {
-    throw new Error('Les identifiants sont déjà configurés via les variables serveur.');
-  }
-
-  const existing = await readStoredCredential();
-  if (existing) {
-    throw new Error('Le compte opérateur est déjà initialisé.');
-  }
-
-  const username = rawUsername.trim();
+function validateUsername(raw: string): string {
+  const username = raw.trim();
   if (!/^[a-zA-Z0-9._@-]{3,48}$/.test(username)) {
     throw new Error(
       'Identifiant invalide (3 à 48 caractères : lettres, chiffres, ., _, -, @).'
     );
   }
-  if (rawPassword.length < 8 || rawPassword.length > 128) {
+  return username;
+}
+
+function validatePassword(raw: string): string {
+  if (typeof raw !== 'string' || raw.length < 8 || raw.length > 128) {
     throw new Error('Le mot de passe doit contenir entre 8 et 128 caractères.');
   }
+  return raw;
+}
+
+export async function setupInitialOperator(
+  rawUsername: string,
+  rawPassword: string
+): Promise<{ token: string; username: string; role: OperatorRole; displayName: string }> {
+  const envCred = getEnvCredential();
+  if (envCred) {
+    throw new Error('Les identifiants sont déjà configurés via les variables serveur.');
+  }
+
+  const existing = await readUsers();
+  if (existing.length > 0) {
+    throw new Error('Le compte Responsable SecOps est déjà initialisé.');
+  }
+
+  const username = validateUsername(rawUsername);
+  const password = validatePassword(rawPassword);
 
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = hashPassword(rawPassword, salt).toString('hex');
-  const record: StoredCredential = {
+  const derived = hashPassword(password, salt).toString('hex');
+  const record: StoredUserRecord = {
+    id: 'user-lead-primary',
     username,
+    displayName: username,
+    role: 'secops-lead',
     salt,
     passwordHash: derived,
+    active: true,
     createdAt: new Date().toISOString(),
+    lastLoginAt: new Date().toISOString(),
   };
 
   await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
   // Exclusive create ('wx') prevents TOCTOU race conditions on first-run bootstrap
-  await fs.writeFile(AUTH_FILE, JSON.stringify(record, null, 2), {
+  await fs.writeFile(USERS_FILE, JSON.stringify([record], null, 2), {
     encoding: 'utf-8',
     mode: 0o600,
     flag: 'wx',
   });
 
   return {
-    token: issueSessionToken(username),
+    token: issueSessionToken(username, 'secops-lead', username),
     username,
+    role: 'secops-lead',
+    displayName: username,
   };
 }
 
@@ -243,7 +365,7 @@ export async function authenticateOperator(
   rawUsername: string,
   rawPassword: string,
   clientKey: string
-): Promise<{ token: string; username: string }> {
+): Promise<{ token: string; username: string; role: OperatorRole; displayName: string }> {
   checkRateLimit(clientKey);
 
   const username = rawUsername.trim();
@@ -252,41 +374,216 @@ export async function authenticateOperator(
     throw new Error('Identifiant et mot de passe requis.');
   }
 
+  // 1. Check env-managed primary secops-lead account if configured
   const envCred = getEnvCredential();
-  if (envCred) {
-    const userOk = timingSafeEqualUtf8(username, envCred.username);
+  if (envCred && timingSafeEqualUtf8(username, envCred.username)) {
     const passOk = timingSafeEqualUtf8(rawPassword, envCred.password);
-    if (!userOk || !passOk) {
+    if (!passOk) {
       recordFailure(clientKey);
       throw new Error('Identifiant ou mot de passe incorrect.');
     }
     clearFailures(clientKey);
     return {
-      token: issueSessionToken(envCred.username),
+      token: issueSessionToken(envCred.username, 'secops-lead', `${envCred.username} (Env)`),
       username: envCred.username,
+      role: 'secops-lead',
+      displayName: `${envCred.username} (Env)`,
     };
   }
 
-  const stored = await readStoredCredential();
-  if (!stored) {
+  // 2. Check multi-user store (supports both secops-lead and backend-dev accounts)
+  const users = await readUsers();
+  if (users.length === 0 && !envCred) {
     throw new Error('Aucun opérateur configuré. Effectuez la configuration initiale.');
   }
 
-  const userOk = timingSafeEqualUtf8(username, stored.username);
-  const candidateHash = hashPassword(rawPassword, stored.salt);
-  const expectedHash = Buffer.from(stored.passwordHash, 'hex');
+  const target = users.find((u) => timingSafeEqualUtf8(username, u.username));
+  if (!target) {
+    recordFailure(clientKey);
+    throw new Error('Identifiant ou mot de passe incorrect.');
+  }
+
+  if (!target.active) {
+    recordFailure(clientKey);
+    throw new Error('Compte suspendu par le Responsable Sécurité & Déploiement.');
+  }
+
+  const candidateHash = hashPassword(rawPassword, target.salt);
+  const expectedHash = Buffer.from(target.passwordHash, 'hex');
   const passOk =
     candidateHash.length === expectedHash.length &&
     crypto.timingSafeEqual(candidateHash, expectedHash);
 
-  if (!userOk || !passOk) {
+  if (!passOk) {
     recordFailure(clientKey);
     throw new Error('Identifiant ou mot de passe incorrect.');
   }
 
   clearFailures(clientKey);
+  target.lastLoginAt = new Date().toISOString();
+  await writeUsers(users).catch(() => {});
+
   return {
-    token: issueSessionToken(stored.username),
-    username: stored.username,
+    token: issueSessionToken(target.username, target.role, target.displayName),
+    username: target.username,
+    role: target.role,
+    displayName: target.displayName,
   };
+}
+
+export async function listTeamUsers(): Promise<TeamUserView[]> {
+  const users = await readUsers();
+  const views = users.map(toUserView);
+  const envCred = getEnvCredential();
+  if (envCred && !views.some((u) => u.username === envCred.username)) {
+    views.unshift({
+      id: 'env-secops-lead',
+      username: envCred.username,
+      displayName: `${envCred.username} (Variables serveur)`,
+      role: 'secops-lead',
+      active: true,
+      createdAt: new Date(0).toISOString(),
+      lastLoginAt: null,
+      envManaged: true,
+    });
+  }
+  return views;
+}
+
+export async function createTeamUser(input: {
+  username: string;
+  displayName?: string;
+  password: string;
+  role: OperatorRole;
+}): Promise<TeamUserView> {
+  const username = validateUsername(input.username || '');
+  const password = validatePassword(input.password || '');
+  const role: OperatorRole = input.role === 'secops-lead' ? 'secops-lead' : 'backend-dev';
+  const displayName = (input.displayName || '').trim().slice(0, 64) || username;
+
+  const envCred = getEnvCredential();
+  if (envCred && envCred.username.toLowerCase() === username.toLowerCase()) {
+    throw new Error('Cet identifiant est réservé au compte principal configuré via variables serveur.');
+  }
+
+  const users = await readUsers();
+  if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+    throw new Error(`L’identifiant "${username}" existe déjà.`);
+  }
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = hashPassword(password, salt).toString('hex');
+
+  const record: StoredUserRecord = {
+    id: `usr-${crypto.randomBytes(4).toString('hex')}`,
+    username,
+    displayName,
+    role,
+    salt,
+    passwordHash,
+    active: true,
+    createdAt: new Date().toISOString(),
+    lastLoginAt: null,
+  };
+
+  await writeUsers([...users, record]);
+  return toUserView(record);
+}
+
+export async function updateTeamUser(
+  userId: string,
+  patch: {
+    displayName?: string;
+    role?: OperatorRole;
+    active?: boolean;
+    password?: string;
+  },
+  actorUsername: string
+): Promise<TeamUserView> {
+  if (userId === 'env-secops-lead') {
+    throw new Error('Ce compte est géré par les variables serveur (.env).');
+  }
+
+  const users = await readUsers();
+  const idx = users.findIndex((u) => u.id === userId);
+  if (idx === -1) {
+    throw new Error('Compte utilisateur introuvable.');
+  }
+
+  const target = { ...users[idx] };
+  const envCred = getEnvCredential();
+  const activeLeadsCount =
+    users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
+
+  if (patch.role && patch.role !== target.role) {
+    if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
+      throw new Error('Impossible de rétrograder le dernier Responsable SecOps actif.');
+    }
+    if (target.username === actorUsername && patch.role !== 'secops-lead') {
+      throw new Error('Vous ne pouvez pas retirer votre propre rôle Responsable SecOps.');
+    }
+    target.role = patch.role === 'secops-lead' ? 'secops-lead' : 'backend-dev';
+  }
+
+  if (typeof patch.active === 'boolean' && patch.active !== target.active) {
+    if (!patch.active && target.role === 'secops-lead' && activeLeadsCount <= 1) {
+      throw new Error('Impossible de suspendre le dernier Responsable SecOps actif.');
+    }
+    if (!patch.active && target.username === actorUsername) {
+      throw new Error('Vous ne pouvez pas suspendre votre propre session active.');
+    }
+    target.active = patch.active;
+  }
+
+  if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
+    target.displayName = patch.displayName.trim().slice(0, 64);
+  }
+
+  if (typeof patch.password === 'string' && patch.password.length > 0) {
+    const validPass = validatePassword(patch.password);
+    const salt = crypto.randomBytes(16).toString('hex');
+    target.salt = salt;
+    target.passwordHash = hashPassword(validPass, salt).toString('hex');
+  }
+
+  users[idx] = target;
+  await writeUsers(users);
+
+  // Invalidate existing tokens if suspended, password changed, or role changed
+  if (
+    typeof patch.active === 'boolean' ||
+    typeof patch.role === 'string' ||
+    (typeof patch.password === 'string' && patch.password.length > 0)
+  ) {
+    userTokenInvalidBefore.set(target.username, Date.now() + 1);
+  }
+
+  return toUserView(target);
+}
+
+export async function deleteTeamUser(userId: string, actorUsername: string): Promise<void> {
+  if (userId === 'env-secops-lead') {
+    throw new Error('Impossible de supprimer le compte géré par les variables serveur.');
+  }
+
+  const users = await readUsers();
+  const target = users.find((u) => u.id === userId);
+  if (!target) {
+    throw new Error('Compte utilisateur introuvable.');
+  }
+
+  if (target.username === actorUsername) {
+    throw new Error('Vous ne pouvez pas supprimer votre propre compte.');
+  }
+
+  const envCred = getEnvCredential();
+  const activeLeadsCount =
+    users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
+
+  if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
+    throw new Error('Impossible de supprimer le dernier Responsable SecOps actif.');
+  }
+
+  await writeUsers(users.filter((u) => u.id !== userId));
+  userTokenInvalidBefore.set(target.username, Date.now() + 1);
 }

@@ -26,10 +26,19 @@ import {
   writeRepoFile,
 } from './server/gitService.ts';
 import {
+  buildDockerImage,
   controlContainer,
   getContainerLogs,
   getDockerActionLogs,
+  getDockerfilePreset,
   getDockerOverview,
+  getWorkspaceCompose,
+  getWorkspaceDockerfile,
+  listDockerImages,
+  removeContainer,
+  removeDockerImage,
+  saveWorkspaceCompose,
+  upsertContainer,
 } from './server/dockerService.ts';
 import {
   addPlatform,
@@ -41,9 +50,14 @@ import {
 } from './server/securityService.ts';
 import {
   authenticateOperator,
+  createTeamUser,
+  deleteTeamUser,
   getAuthStatus,
+  listTeamUsers,
+  type OperatorRole,
   revokeSessionToken,
   setupInitialOperator,
+  updateTeamUser,
   verifySessionToken,
 } from './server/authService.ts';
 import {
@@ -104,6 +118,24 @@ import {
   testMinioConnection,
   testServerNode,
 } from './server/nodesAndStorageService.ts';
+import {
+  deleteWorkspaceSeed,
+  executeDbConsoleQuery,
+  getWorkspaceDbOverview,
+  type MigrationAction,
+  type MigrationFramework,
+  runMigrationAction,
+  runSeedFile,
+  saveWorkspaceSeed,
+} from './server/dbStudioService.ts';
+import {
+  executeApiTest,
+  execInContainer,
+  getContainerMetrics,
+  inspectOpenApiSpec,
+  scaffoldOpenApiSpec,
+  startContainerLogStream,
+} from './server/observabilityService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -138,6 +170,12 @@ async function startServer() {
     return authHeader.slice(7).trim();
   };
 
+  type AuthRequest = express.Request & {
+    authUser?: string;
+    authRole?: OperatorRole;
+    authDisplayName?: string;
+  };
+
   const requireAuth: express.RequestHandler = (req, res, next) => {
     const token = extractBearer(req);
     const payload = verifySessionToken(token);
@@ -145,7 +183,21 @@ async function startServer() {
       res.status(401).json({ error: 'Authentification requise pour accéder à la console.' });
       return;
     }
-    (req as express.Request & { authUser?: string }).authUser = payload.sub;
+    const authReq = req as AuthRequest;
+    authReq.authUser = payload.sub;
+    authReq.authRole = payload.role;
+    authReq.authDisplayName = payload.displayName;
+    next();
+  };
+
+  const requireSecOpsLead: express.RequestHandler = (req, res, next) => {
+    const authReq = req as AuthRequest;
+    if (authReq.authRole !== 'secops-lead') {
+      res.status(403).json({
+        error: 'Action réservée au Responsable Sécurité & Déploiement.',
+      });
+      return;
+    }
     next();
   };
 
@@ -158,6 +210,8 @@ async function startServer() {
         initialized: status.initialized,
         envManaged: status.envManaged,
         username: payload ? payload.sub : undefined,
+        role: payload ? payload.role : undefined,
+        displayName: payload ? payload.displayName : undefined,
         usernameHint: status.usernameHint,
       });
     } catch (err) {
@@ -203,6 +257,61 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Team & Role Management (Responsable SecOps only)
+  app.get('/api/auth/users', requireAuth, requireSecOpsLead, async (_req, res) => {
+    try {
+      const users = await listTeamUsers();
+      res.json({ users });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement équipe' });
+    }
+  });
+
+  app.post('/api/auth/users', requireAuth, requireSecOpsLead, async (req, res) => {
+    try {
+      const { username, displayName, password, role } = req.body || {};
+      const user = await createTeamUser({
+        username: String(username || ''),
+        displayName: typeof displayName === 'string' ? displayName : undefined,
+        password: String(password || ''),
+        role: role === 'secops-lead' ? 'secops-lead' : 'backend-dev',
+      });
+      res.status(201).json({ user });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Création compte impossible' });
+    }
+  });
+
+  app.patch('/api/auth/users/:id', requireAuth, requireSecOpsLead, async (req, res) => {
+    try {
+      const actor = (req as AuthRequest).authUser || '';
+      const { displayName, role, active, password } = req.body || {};
+      const user = await updateTeamUser(
+        req.params.id,
+        {
+          displayName: typeof displayName === 'string' ? displayName : undefined,
+          role: role === 'secops-lead' || role === 'backend-dev' ? role : undefined,
+          active: typeof active === 'boolean' ? active : undefined,
+          password: typeof password === 'string' ? password : undefined,
+        },
+        actor
+      );
+      res.json({ user });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Mise à jour impossible' });
+    }
+  });
+
+  app.delete('/api/auth/users/:id', requireAuth, requireSecOpsLead, async (req, res) => {
+    try {
+      const actor = (req as AuthRequest).authUser || '';
+      await deleteTeamUser(req.params.id, actor);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
   app.use(
     [
       '/api/repos',
@@ -217,9 +326,14 @@ async function startServer() {
       '/api/vault',
       '/api/nodes',
       '/api/storage',
+      '/api/db-studio',
+      '/api/observability',
     ],
     requireAuth
   );
+
+  // SecOps-only governance domains (blocked for backend-dev)
+  app.use(['/api/platforms', '/api/security', '/api/infra', '/api/sla', '/api/storage'], requireSecOpsLead);
 
   app.get('/api/repos', async (_req, res) => {
     try {
@@ -430,6 +544,262 @@ async function startServer() {
 
   app.get('/api/docker/logs', (_req, res) => {
     res.json({ logs: getDockerActionLogs() });
+  });
+
+  // Docker Studio: Container Create/Edit/Remove, Compose YAML, Images & Multi-Arch Buildx
+  app.post('/api/docker/containers', async (req, res) => {
+    try {
+      const result = await upsertContainer(req.body || {});
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Création/modification impossible' });
+    }
+  });
+
+  app.delete('/api/docker/containers/:id', async (req, res) => {
+    try {
+      const repoId = typeof req.query.repoId === 'string' ? req.query.repoId : undefined;
+      const result = await removeContainer(req.params.id, repoId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression conteneur impossible' });
+    }
+  });
+
+  app.get('/api/docker/compose/:repoId', async (req, res) => {
+    try {
+      const data = await getWorkspaceCompose(req.params.repoId);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Lecture Compose impossible' });
+    }
+  });
+
+  app.put('/api/docker/compose/:repoId', async (req, res) => {
+    try {
+      const result = await saveWorkspaceCompose(req.params.repoId, String(req.body?.yaml || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Enregistrement Compose impossible' });
+    }
+  });
+
+  app.get('/api/docker/images', async (_req, res) => {
+    try {
+      const images = await listDockerImages();
+      res.json({ images });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement images' });
+    }
+  });
+
+  app.post('/api/docker/images/build', async (req, res) => {
+    try {
+      const result = await buildDockerImage(req.body || {});
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Build image échoué' });
+    }
+  });
+
+  app.delete('/api/docker/images/:id', async (req, res) => {
+    try {
+      await removeDockerImage(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression image impossible' });
+    }
+  });
+
+  app.get('/api/docker/dockerfile/:repoId', async (req, res) => {
+    try {
+      const data = await getWorkspaceDockerfile(req.params.repoId);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Lecture Dockerfile impossible' });
+    }
+  });
+
+  app.get('/api/docker/dockerfile-preset/:stack', (req, res) => {
+    res.json({ dockerfile: getDockerfilePreset(req.params.stack) });
+  });
+
+  // Database Migrations (Prisma, TypeORM, Alembic, Artisan, Flyway), Seeds & SQL/Redis Console
+  app.get('/api/db-studio/:repoId', async (req, res) => {
+    try {
+      const fw = typeof req.query.framework === 'string' ? (req.query.framework as MigrationFramework) : undefined;
+      const overview = await getWorkspaceDbOverview(req.params.repoId, fw);
+      res.json(overview);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur inspection DB' });
+    }
+  });
+
+  app.post('/api/db-studio/:repoId/migrations', async (req, res) => {
+    try {
+      const fw = String(req.body?.framework || 'prisma') as MigrationFramework;
+      const action = String(req.body?.action || 'status') as MigrationAction;
+      if (!['prisma', 'typeorm', 'alembic', 'artisan', 'flyway'].includes(fw)) {
+        res.status(400).json({ error: 'Framework de migration invalide.' });
+        return;
+      }
+      if (!['status', 'migrate', 'rollback', 'seed', 'init'].includes(action)) {
+        res.status(400).json({ error: 'Action de migration invalide.' });
+        return;
+      }
+      const result = await runMigrationAction({ repoId: req.params.repoId, framework: fw, action });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Exécution migration échouée' });
+    }
+  });
+
+  app.put('/api/db-studio/:repoId/seeds', async (req, res) => {
+    try {
+      const { fileName, content } = req.body || {};
+      const seeds = await saveWorkspaceSeed(
+        req.params.repoId,
+        String(fileName || ''),
+        String(content || '')
+      );
+      res.json({ seedFiles: seeds });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Sauvegarde seed échouée' });
+    }
+  });
+
+  app.delete('/api/db-studio/:repoId/seeds/:fileName', async (req, res) => {
+    try {
+      const seeds = await deleteWorkspaceSeed(req.params.repoId, req.params.fileName);
+      res.json({ seedFiles: seeds });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression seed échouée' });
+    }
+  });
+
+  app.post('/api/db-studio/:repoId/seeds/:fileName/run', async (req, res) => {
+    try {
+      const result = await runSeedFile({
+        repoId: req.params.repoId,
+        fileName: req.params.fileName,
+        engine: req.body?.engine,
+        host: req.body?.host,
+        port: req.body?.port,
+        database: req.body?.database,
+        username: req.body?.username,
+        password: req.body?.password,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Exécution seed échouée' });
+    }
+  });
+
+  app.post('/api/db-studio/console', async (req, res) => {
+    try {
+      const engine = req.body?.engine;
+      if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'redis') {
+        res.status(400).json({ error: 'Moteur SQL/Redis invalide.' });
+        return;
+      }
+      const result = await executeDbConsoleQuery({
+        engine,
+        host: req.body?.host,
+        port: req.body?.port,
+        database: req.body?.database,
+        username: req.body?.username,
+        password: req.body?.password,
+        query: String(req.body?.query || ''),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur console DB' });
+    }
+  });
+
+  // Backend Observability: Container Metrics, Exec Terminal, Live SSE Logs, OpenAPI & API Tester
+  app.get('/api/observability/metrics', async (_req, res) => {
+    try {
+      const metrics = await getContainerMetrics();
+      res.json(metrics);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur métriques' });
+    }
+  });
+
+  app.post('/api/observability/containers/:id/exec', async (req, res) => {
+    try {
+      const result = await execInContainer(req.params.id, String(req.body?.command || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur terminal conteneur' });
+    }
+  });
+
+  app.get('/api/observability/containers/:id/logs/stream', async (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let stopStream: (() => void) | null = null;
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      stopStream?.();
+      res.end();
+    };
+
+    req.on('close', cleanup);
+
+    try {
+      stopStream = await startContainerLogStream(req.params.id, (line) => {
+        if (!closed) {
+          res.write(`data: ${JSON.stringify({ line })}\n\n`);
+        }
+      });
+    } catch (err) {
+      res.write(
+        `data: ${JSON.stringify({
+          line: `[Erreur flux logs] ${err instanceof Error ? err.message : 'indisponible'}`,
+        })}\n\n`
+      );
+      cleanup();
+    }
+  });
+
+  app.get('/api/observability/openapi/:repoId', async (req, res) => {
+    try {
+      const spec = await inspectOpenApiSpec(req.params.repoId);
+      res.json(spec);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lecture OpenAPI' });
+    }
+  });
+
+  app.post('/api/observability/openapi/:repoId/scaffold', async (req, res) => {
+    try {
+      const spec = await scaffoldOpenApiSpec(req.params.repoId);
+      res.json(spec);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Génération OpenAPI échouée' });
+    }
+  });
+
+  app.post('/api/observability/api-test', async (req, res) => {
+    try {
+      const result = await executeApiTest({
+        url: String(req.body?.url || ''),
+        method: req.body?.method,
+        headers: req.body?.headers,
+        body: req.body?.body,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Requête API échouée' });
+    }
   });
 
   app.get('/api/platforms', async (_req, res) => {
@@ -841,7 +1211,7 @@ async function startServer() {
     }
   });
 
-  // Multi-Server Linux Nodes (SSH Ed25519) & Sovereign MinIO S3 Storage
+  // Multi-Server Linux Nodes (Read allowed for deploy targets; mutations restricted to SecOps Lead)
   app.get('/api/nodes', async (_req, res) => {
     try {
       const nodes = await listServerNodes();
@@ -851,7 +1221,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/nodes', async (req, res) => {
+  app.post('/api/nodes', requireSecOpsLead, async (req, res) => {
     try {
       const node = await addServerNode(req.body || {});
       res.status(201).json({ node });
@@ -860,7 +1230,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/nodes/:id/test', async (req, res) => {
+  app.post('/api/nodes/:id/test', requireSecOpsLead, async (req, res) => {
     try {
       const node = await testServerNode(req.params.id);
       res.json({ node });
@@ -869,7 +1239,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/nodes/:id', async (req, res) => {
+  app.delete('/api/nodes/:id', requireSecOpsLead, async (req, res) => {
     try {
       await removeServerNode(req.params.id);
       res.json({ ok: true });
