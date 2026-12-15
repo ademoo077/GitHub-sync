@@ -2,6 +2,16 @@ name: github-sync-console
 
 services:
   console:
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
     build: .
     container_name: github-sync-console
     restart: unless-stopped
@@ -19,4 +29,9 @@ services:
       - TZ=${TZ:-Africa/Algiers}
     volumes:
       - ./data-workspaces:/app/.git-sync-workspaces
-      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true

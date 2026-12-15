@@ -1,0 +1,15 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model ServiceAudit {
+  id        Int      @id @default(autoincrement())
+  service   String
+  status    String   @default("active")
+  createdAt DateTime @default(now())
+}

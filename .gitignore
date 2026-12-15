@@ -4,3 +4,9 @@ dist/
 .env.local
 .git-sync-workspaces/
 data-workspaces/
+.env.*
+*.pem
+*.key
+secrets/
+uploads/
+logs/
