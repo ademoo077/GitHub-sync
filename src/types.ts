@@ -25,6 +25,13 @@ export interface RepoSummary {
   lastSyncAt: string | null;
   hasToken: boolean;
   workspaceFolder: string;
+  workspacePath?: string;
+  absoluteWorkspacePath?: string;
+}
+
+export interface GithubConfigStatus {
+  envTokenConfigured: boolean;
+  githubUsername: string | null;
 }
 
 export interface RepoFileChange {
@@ -514,7 +521,7 @@ export interface DeployTemplateInfo {
 
 export interface BlueGreenStep {
   label: string;
-  status: 'ok' | 'warning' | 'rolled-back';
+  status: 'ok' | 'warning' | 'rolled-back' | 'error';
   detail: string;
   timestamp: string;
 }
@@ -531,11 +538,17 @@ export interface PlatformDeploymentRecord {
   nodeName: string;
   proxyEngine: 'nginx' | 'traefik';
   appPort: number;
+  containerPort?: number;
   healthPath: string;
   publicHealthUrl: string | null;
   activeSlot: 'blue' | 'green';
   blueVersion: string;
   greenVersion: string | null;
+  executionMode?: 'remote-ssh' | 'local-docker' | 'workspace-ready';
+  remoteAppDir?: string | null;
+  workspacePath?: string;
+  absoluteWorkspacePath?: string;
+  scaffoldedFiles?: string[];
   hardened: boolean;
   cpuLimit: string;
   memoryLimitMb: number;
@@ -547,6 +560,7 @@ export interface PlatformDeploymentRecord {
   backupTargetIds: string[];
   platformMonitorId: string | null;
   platformMonitorNote: string;
+  githubRepoUrl?: string | null;
   lastSteps: BlueGreenStep[];
 }
 
@@ -588,6 +602,35 @@ export interface SecretScanResult {
 
 export type NodeRole = 'control-plane' | 'web-edge' | 'database' | 'staging' | 'backup';
 
+export interface NodeCapabilities {
+  osInfo: string;
+  dockerAvailable: boolean;
+  composeAvailable: boolean;
+  nginxAvailable: boolean;
+  traefikAvailable: boolean;
+  gitAvailable: boolean;
+  sshAuthOk: boolean;
+  checkedAt: string;
+}
+
+export type NodeDiagnosticCommand =
+  | 'system-info'
+  | 'docker-ps'
+  | 'nginx-test'
+  | 'disk-space'
+  | 'listening-ports';
+
+export interface NodeDiagnosticResult {
+  nodeId: string;
+  nodeName: string;
+  commandKey: NodeDiagnosticCommand;
+  commandLabel: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
 export interface ServerNode {
   id: string;
   name: string;
@@ -599,6 +642,8 @@ export interface ServerNode {
   authMethod: 'ed25519-key' | 'local-host';
   publicKeyFingerprint?: string;
   publicKeyText?: string;
+  knownHostFingerprint?: string;
+  capabilities?: NodeCapabilities;
   status: 'online' | 'offline' | 'untested';
   lastLatencyMs: number | null;
   lastBanner: string | null;
@@ -762,5 +807,62 @@ export interface ApiTestResponse {
   headers: Record<string, string>;
   body: string;
   isJson: boolean;
+}
+
+export interface GithubActionRunInfo {
+  id: number;
+  name: string;
+  workflowPath: string;
+  event: string;
+  headBranch: string;
+  headSha: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  actor: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GithubWorkflowFileInfo {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+  htmlUrl: string;
+}
+
+export interface RepoWorkflowState {
+  repoId: string;
+  exists: boolean;
+  filePath: string;
+  yaml: string;
+  detectedTemplate: string;
+  detectedPort: number;
+  detectedHealthPath: string;
+}
+
+export interface PreviewEnvironmentRecord {
+  id: string;
+  repoId: string;
+  repoName: string;
+  prNumber: number;
+  branch: string;
+  commitSha: string;
+  previewDomain: string;
+  previewUrl: string;
+  previewPort: number;
+  healthPath: string;
+  nodeId: string;
+  nodeName: string;
+  proxyEngine: 'nginx' | 'traefik';
+  proxyRouteId: string | null;
+  composeProject: string;
+  executionMode: 'remote-ssh' | 'local-docker' | 'workspace-ready';
+  status: 'running' | 'healthy' | 'degraded' | 'failed';
+  healthHttpStatus: number | null;
+  logs: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileCode2, FilePlus2, GitCompare, Save } from 'lucide-react';
+import { Check, Copy, FileCode2, FilePlus2, FolderOpen, GitCompare, Save } from 'lucide-react';
 import { api } from '../api';
 import type { RepoFileEntry, RepoStatusDetail } from '../types';
 
@@ -16,6 +16,16 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
   const [diffText, setDiffText] = useState<string>('');
   const [newFileName, setNewFileName] = useState<string>('');
   const [saving, setSaving] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+
+  const effectiveWsPath = detail.repo.workspacePath || `.git-sync-workspaces/${detail.repo.id}`;
+  const fullWsPath = detail.repo.absoluteWorkspacePath || effectiveWsPath;
+
+  const handleCopyWorkspace = () => {
+    void navigator.clipboard?.writeText(fullWsPath);
+    setCopiedPath(true);
+    setTimeout(() => setCopiedPath(false), 1800);
+  };
 
   const loadFilesAndDiff = async () => {
     try {
@@ -92,14 +102,45 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Workspace Location Bar */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <FolderOpen className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Emplacement serveur du projet
+            </div>
+            <div
+              className="font-mono text-xs text-slate-900 dark:text-slate-100 truncate"
+              title={fullWsPath}
+            >
+              {effectiveWsPath}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {detail.currentBranch} · {files.length} fichier{files.length > 1 ? 's' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyWorkspace}
+            className="inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            {copiedPath ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            {copiedPath ? 'Copié' : 'Copier le chemin'}
+          </button>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Server File List & New File */}
         <section className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] overflow-hidden flex flex-col">
           <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                 Fichiers du serveur ({files.length})
               </h3>
             </div>
@@ -114,19 +155,19 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
               value={newFileName}
               onChange={(e) => setNewFileName(e.target.value)}
               placeholder="Nouveau fichier (ex: notes.md)"
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+              className="flex-1 min-w-0 px-2.5 min-h-[38px] text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
             />
             <button
               type="submit"
               disabled={saving || !newFileName.trim()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 min-h-[38px] text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap cursor-pointer"
             >
               <FilePlus2 className="w-3.5 h-3.5" />
               Créer
             </button>
           </form>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[380px] overflow-y-auto">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[320px] lg:max-h-[420px] overflow-y-auto">
             {files.map((f) => {
               const change = detail.changes.find((c) => c.path === f.path);
               const active = selectedFile === f.path;
@@ -135,7 +176,7 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
                   key={f.path}
                   type="button"
                   onClick={() => handleSelectFile(f.path)}
-                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                  className={`w-full text-left px-4 min-h-[40px] py-2 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
                     active
                       ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 font-semibold'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
@@ -154,15 +195,15 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
 
         {/* Right: Server File Editor */}
         <section className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-3">
-            <div className="font-mono text-xs text-slate-700 dark:text-slate-300 truncate">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+            <div className="font-mono text-xs text-slate-700 dark:text-slate-300 truncate min-w-0">
               {selectedFile || 'Sélectionnez un fichier pour modifier sur le serveur'}
             </div>
             <button
               type="button"
               disabled={!selectedFile || saving}
               onClick={handleSaveFile}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               {saving ? 'Enregistrement...' : 'Enregistrer sur le serveur'}

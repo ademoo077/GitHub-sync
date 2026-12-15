@@ -40,7 +40,7 @@ export function DockerContainerModal({
   const [repoId, setRepoId] = useState(defaultRepoId || repos[0]?.repo.id || '');
   const [serviceName, setServiceName] = useState('api');
   const [containerName, setContainerName] = useState('');
-  const [image, setImage] = useState('node:20-alpine');
+  const [image, setImage] = useState('node:22-alpine');
   const [restartPolicy, setRestartPolicy] =
     useState<ContainerUpsertInput['restartPolicy']>('unless-stopped');
   const [cpuLimit, setCpuLimit] = useState('1.0');
@@ -100,10 +100,13 @@ export function DockerContainerModal({
       setRepoId(targetRepo);
       setServiceName('backend-api');
       setContainerName(targetRepo ? `${targetRepo}-backend-api` : '');
-      setImage(prefillImage || availableImages[0]?.repository
-        ? `${availableImages[0].repository}:${availableImages[0].tag}`
-        : 'node:20-alpine');
-      if (prefillImage) setImage(prefillImage);
+      setImage(
+        prefillImage
+          ? prefillImage
+          : availableImages[0]?.repository
+          ? `${availableImages[0].repository}:${availableImages[0].tag}`
+          : 'node:22-alpine'
+      );
       setRestartPolicy('unless-stopped');
       setCpuLimit('1.0');
       setMemoryLimitMb(512);
@@ -273,7 +276,7 @@ export function DockerContainerModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Image Docker (ex: node:20-alpine, postgres:16-alpine)
+                Image Docker (ex: node:22-alpine, postgres:17-alpine)
               </label>
               <input
                 type="text"
@@ -288,13 +291,14 @@ export function DockerContainerModal({
                 {availableImages.map((img) => (
                   <option key={img.id} value={`${img.repository}:${img.tag}`} />
                 ))}
-                <option value="node:20-alpine" />
-                <option value="python:3.12-slim" />
-                <option value="golang:1.23-alpine" />
+                <option value="node:22-alpine" />
+                <option value="python:3.13-slim" />
+                <option value="golang:1.24-alpine" />
                 <option value="eclipse-temurin:21-jre-alpine" />
-                <option value="php:8.3-fpm-alpine" />
-                <option value="postgres:16-alpine" />
-                <option value="redis:7-alpine" />
+                <option value="php:8.4-fpm-alpine" />
+                <option value="postgres:17-alpine" />
+                <option value="mariadb:11.4" />
+                <option value="redis:7.4-alpine" />
                 <option value="nginx:1.27-alpine" />
               </datalist>
             </div>

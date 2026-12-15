@@ -40,10 +40,11 @@
 **SecOps & Git Sync** est l’outil officiel de la **Cellule Technique de Numérisation — Wilaya d’Alger**, conçu pour les responsables déploiement, sécurité des plateformes et architecture réseau. Il rassemble dans une interface cybersécurité sombre haute lisibilité :
 
 - 🌐 **Supervision des plateformes hébergées** (disponibilité HTTP, latence, certificats TLS et 6 en-têtes défensifs).
-- 🔄 **Gestionnaire de synchronisation Git bidirectionnelle** entre votre serveur déployé et GitHub, avec filet de sécurité par snapshots.
-- 🐳 **Contrôle Docker & Topologie réseau connectée** auto-détectée (Socket Engine, CLI ou fallback `docker-compose.yml`).
+- 🚀 **Déploiement Multi-Stacks, CI/CD & SSH Réel :** scaffolding complet (**NestJS 11 / Node 22**, **Laravel 12 / PHP 8.4**, **Next.js 15 / React 19**, **FastAPI / Python 3.13**, **Go 1.24**, **Spring Boot 3.4 / Java 21**, **PostgreSQL 17 + Redis 7.4**) avec **création automatique GitHub**, génération de **`.github/workflows/ci-cd.yml`**, **Previews PR isolées** (`pr-<N>.domaine`), exécution distante réelle via **SSH2 Ed25519** (`tar` + SFTP + `docker compose up -d --build` + bascule **Nginx/Traefik** + contrôle `/health` & rollback auto) et coffre chiffré `.env` (AES-256-GCM).
+- 🔄 **Gestionnaire de synchronisation Git bidirectionnelle** entre votre serveur déployé et GitHub, avec filet de sécurité par snapshots, webhooks `push` + `pull_request` HMAC-SHA256 et promotion 1-clic vers GitHub.
+- 🐳 **Studio Docker & Topologie réseau connectée** (Conteneurs, **Buildx Multi-Arch**, Compose, **DB Migrations & SQL/Redis Console**, **Observabilité CPU/RAM, Shell Exec, Logs SSE & Testeur OpenAPI**).
 - 🛡️ **Audit de durcissement automatisé** avec remédiation en un clic sur les dépôts et services Compose.
-- 📘 **Documentation Développeur Backend :** consultez [`GUIDE_DEVELOPPEUR_BACKEND.md`](./GUIDE_DEVELOPPEUR_BACKEND.md) (et l'onglet intégré *Guide & Vérification*) pour le parcours pas-à-pas et les tests de validation.
+- 📘 **Documentation Développeur Backend :** consultez [`GUIDE_DEVELOPPEUR_BACKEND.md`](./GUIDE_DEVELOPPEUR_BACKEND.md) (et l'onglet intégré *Guide & Vérification*, plus export PDF via `GET /api/docs/platform.pdf`).
 
 ---
 
@@ -133,7 +134,7 @@ flowchart LR
 ## 🚀 Installation & Démarrage Rapide
 
 ### Prérequis
-- **Node.js** `>= 20` et **npm**
+- **Node.js** `>= 22 LTS` et **npm** (optionnel : **Composer** / **PHP 8.4** pour l'installation automatique de dépendances Laravel)
 - **Git** installé sur le serveur hôte
 - *(Optionnel en production)* Accès à `/var/run/docker.sock` ou au CLI `docker` pour le pilotage en direct des conteneurs
 
@@ -185,15 +186,17 @@ NODE_ENV=production npm start
 | **Plateformes** | `DELETE /api/platforms/:id` | Retire une plateforme de la supervision |
 | **Sécurité** | `GET /api/security/audit` | Télémétrie hôte + audit des dépôts et fichiers Compose |
 | **Sécurité** | `POST /api/security/remediate` | Applique une correction (`harden-gitignore`, `add-security-policy`, `isolate-compose-db`) |
-| **Git Sync** | `GET /api/repos` · `POST /api/repos` · `DELETE /api/repos/:id` | Gestion des dépôts connectés et Sandbox |
+| **Déploiement & Blue/Green** | `GET /api/deploy/templates\|deployments\|hardening` · `POST /api/deploy/provision` · `blue-green\|rollback` | Scaffolding multi-stack, déploiement local ou SSH Ed25519, bascule Nginx/Traefik & rollback auto |
+| **CI/CD & Previews PR** | `GET\|POST /api/cicd/:repoId/workflow(/generate)` · `actions/runs\|dispatch` · `/api/cicd/previews` | Génération `.github/workflows/ci-cd.yml`, suivi GitHub Actions & Previews PR isolées |
+| **Nœuds SSH** | `GET\|POST\|DELETE /api/nodes` · `POST /api/nodes/:id/test\|regenerate-key\|exec-check` | Clés OpenSSH Ed25519 chiffrées, empreinte TOFU, capacités & diagnostics SSH |
+| **Git Sync** | `GET /api/repos` · `GET /api/repos/github-status` · `POST /api/repos` · `POST /api/repos/:id/link-github` | Création auto sur GitHub, clonage, Sandbox et publication 1-clic |
 | **Git Sync** | `POST /api/repos/:id/fetch` · `pull` · `push` · `sync` | Opérations Git unidirectionnelles et bidirectionnelles |
 | **Git Sync** | `POST /api/repos/:id/conflicts/resolve` · `rollback` | Résolution de conflits et restauration de snapshot |
 | **Git Sync** | `PATCH /api/repos/:id/policy` | Mise à jour stratégie, branche tampon, hooks et conteneurs liés |
 | **Fichiers** | `GET /api/repos/:id/files` · `file` · `diff` · `POST files` | Lecture, édition et diff des fichiers serveur |
-| **Docker** | `GET /api/docker/overview` · `logs` | Topologie réseau, interfaces hôte et historique Docker |
-| **Docker** | `POST /api/docker/containers/:id/:action` · `GET logs` | `restart` / `start` / `stop` et logs conteneur |
-| **Webhooks** | `POST /api/webhook/github` | Synchronisation automatique vérifiée par HMAC-SHA256 |
-| **Audit** | `GET /api/logs` | Journal consolidé des synchronisations |
+| **Docker** | `GET /api/docker/overview` · `images` · `POST images/build` · `PUT compose/:repoId` | Topologie réseau, Buildx Multi-Arch et éditeur Compose |
+| **DB & Obs** | `GET\|POST /api/db-studio/*` · `GET\|POST /api/observability/*` | Migrations, seeds, console SQL/Redis, Shell `exec`, logs SSE & OpenAPI |
+| **Webhooks & Docs** | `POST /api/webhook/github` · `GET /api/docs/platform.pdf` · `GET /api/logs` | Webhooks `push` & `pull_request` HMAC-SHA256, manuel PDF et journal consolidé |
 
 </details>
 
@@ -205,8 +208,9 @@ NODE_ENV=production npm start
 1. **Protection SSRF sur les sondes HTTP/TLS :** rejet strict des adresses locales (`localhost`, `127.0.0.0/8`, `::1`), réseaux privés (`10/8`, `172.16/12`, `192.168/16`, IPv6 `fc00::/7`/`fe80::/10`), métadonnées cloud (`169.254.169.254`) et validation de chaque saut de redirection.
 2. **Exécution sans interpréteur shell :** toutes les commandes `git`, `npm` et `docker` utilisent `execFile` avec tableaux d’arguments stricts (`shell: false`).
 3. **Confinement des chemins :** toute lecture, écriture ou remédiation est vérifiée contre les traversées de répertoires et confinée dans `.git-sync-workspaces/`.
-4. **Confidentialité des secrets :** les jetons GitHub (PAT) restent uniquement en mémoire serveur pour la session et ne sont jamais écrits sur disque ni renvoyés dans les réponses API.
-5. **Webhooks authentifiés :** vérification cryptographique en temps constant (`crypto.timingSafeEqual`) sur l’en-tête `X-Hub-Signature-256`.
+4. **Confidentialité & Chiffrement :** les jetons GitHub (PAT) restent uniquement en mémoire serveur pour la session ; les secrets `.env` et clés privées SSH Ed25519 sont chiffrés sur disque en AES-256-GCM.
+5. **SSH2 durci (TOFU & Allowlist) :** vérification d’empreinte hôte SHA256 (Trust On First Use), échappement strict des arguments et diagnostics distants limités à une liste blanche fixe.
+6. **Webhooks authentifiés :** vérification cryptographique en temps constant (`crypto.timingSafeEqual`) sur l’en-tête `X-Hub-Signature-256` pour les événements `push` et `pull_request`.
 
 </details>
 

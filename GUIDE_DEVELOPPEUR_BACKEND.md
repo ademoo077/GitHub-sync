@@ -12,17 +12,19 @@ Votre compte est créé par le **Responsable SecOps** depuis l'onglet **Équipe*
 
 ### Ce que vous pouvez faire avec le rôle `backend-dev`
 - **Déployer** :
-  - Catalogue 1-Clic multi-stacks (**NestJS / Node.js**, **Python FastAPI**, **Go Microservice**, **Java Spring Boot**, **Laravel PHP**, **Next.js**, **PostgreSQL + Redis**, **WordPress durci**)
-  - Bascule **Blue/Green** (pré-production `staging` ↔ `production`) & audit de durcissement Compose
+  - Catalogue 1-Clic multi-stacks (**NestJS 11 / Node 22**, **Laravel 12 / PHP 8.4**, **Next.js 15**, **FastAPI / Python 3.13**, **Go 1.24**, **Spring Boot 3.4 / Java 21**, **PostgreSQL 17 + Redis 7.4**, **WordPress 6.7 durci**)
+  - **Scaffolding complet & création auto GitHub** : génération des fichiers complets du framework (`composer.json`, `artisan`, `package.json`, `prisma/schema.prisma`, `next.config.ts`...), `.github/workflows/ci-cd.yml`, `docker-compose.green.yml`, installation optionnelle des dépendances (`npm`/`composer`) et création + push automatique d'un nouveau dépôt GitHub
+  - **CI/CD & Previews PR** : génération de workflows GitHub Actions adaptés à chaque stack, suivi/déclenchement (`workflow_dispatch`) des runs GitHub Actions et déploiement d'environnements de prévisualisation PR isolés (`pr-<N>.domaine`)
+  - Bascule **Blue/Green** réelle (déploiement `app`/`:port` vs `app_green`/`:port+100` en local ou via **SSH Ed25519** sur nœud distant, contrôle `/health`, rechargement **Nginx/Traefik** et rollback auto) & audit de durcissement Compose
   - **Coffre `.env` & Anti-Fuite** (variables `staging` / `production`, scan de secrets avant push)
   - **Guide & Vérification** (auto-diagnostic interactif intégré)
 - **Docker** :
   - **Studio Docker & Conteneurs** (création/modification de conteneurs, **Buildx Multi-Arch**, éditeur `docker-compose.yml`)
   - **Observabilité, Shell & API** (métriques CPU/RAM, terminal `exec`, logs SSE temps réel, Swagger/OpenAPI & testeur HTTP)
-  - **DB, Migrations & Console** (`Prisma`, `TypeORM`, `Alembic`, `Artisan`, `Flyway`, gestionnaire de seeds, console PostgreSQL/MySQL/Redis)
+  - **DB, Migrations & Console** (`Prisma 6`, `TypeORM`, `Alembic`, `Artisan`, `Flyway`, gestionnaire de seeds, console PostgreSQL/MySQL/Redis)
   - **Sauvegardes DB & Volumes** (snapshots et restauration)
 - **Git Sync & Journal** :
-  - Synchronisation bidirectionnelle Serveur ↔ GitHub, résolution de conflits, rollback par tags `backup/pre-sync-*`, éditeur de fichiers/diff, journal d'audit.
+  - Synchronisation bidirectionnelle Serveur ↔ GitHub, création ou publication d'un dépôt GitHub existant, résolution de conflits, rollback par tags `backup/pre-sync-*`, éditeur de fichiers/diff, journal d'audit.
 
 ### Ce qui reste réservé au Responsable SecOps (`secops-lead`)
 - Sondes HTTP/TLS & remédiation globale (**Plateformes**)
@@ -34,16 +36,18 @@ Votre compte est créé par le **Responsable SecOps** depuis l'onglet **Équipe*
 
 ## 2. Démarrage rapide — Flux complet d'une mise en production
 
-### Étape A — Créer ou sélectionner un dépôt applicatif
+### Étape A — Créer un projet complet (et son dépôt GitHub)
 1. Ouvrez **Déployer → Déploiement 1-Clic**.
-2. Choisissez un modèle de stack (ex. `NestJS / Node 20`, `Python FastAPI`, `Go Microservice`, `Java Spring Boot`, `Laravel PHP`).
+2. Choisissez un modèle de stack (ex. `NestJS 11 / Node 22`, `Laravel 12 / PHP 8.4`, `Next.js 15`, `Python 3.13 FastAPI`, `Go 1.24`, `Spring Boot 3.4`).
 3. Renseignez :
-   - **Nom du dépôt / service** (ex. `api-etat-civil`)
-   - **Domaine ou port cible**
-   - **Environnement initial** (`staging` recommandé pour tester d'abord)
-4. Cliquez sur **Déployer la stack**. Le dépôt apparaît immédiatement dans la colonne de gauche (**Dépôts déployés**).
+   - **Nom de la plateforme** (ex. `Portail État Civil`)
+   - **Domaine (FQDN)** et **Environnement initial** (`staging` recommandé)
+4. *(Optionnel recommandé)* Cochez :
+   - **Créer automatiquement un dépôt sur GitHub et pousser le projet** : renseignez le nom du repo, la visibilité (Privé/Public) et utilisez `GITHUB_TOKEN` serveur ou un PAT GitHub en mémoire.
+   - **Installer les dépendances locales (`npm` / `composer`)** : lance l'installation automatique si la CLI est présente sur l'hôte.
+5. Cliquez sur **Déployer la plateforme en 1 clic** (ou **Créer sur GitHub & Déployer**). Le projet complet est généré, poussé sur GitHub et accessible depuis la carte **Projets Déployés & Accès Rapide**.
 
-> Vous pouvez aussi connecter un dépôt Git existant via le bouton **+ Ajouter** en haut de la liste des dépôts.
+> Vous pouvez aussi créer ou cloner un dépôt directement via **+ Ajouter** (onglet *Créer sur GitHub*, *Cloner un dépôt* ou *Sandbox local*) ou publier un projet Sandbox existant vers GitHub en 1 clic depuis **Git Sync** ou la carte projet.
 
 ### Étape B — Configurer le coffre `.env`
 1. Ouvrez **Déployer → Coffre `.env & Anti-Fuite`**.
@@ -59,19 +63,19 @@ Votre compte est créé par le **Responsable SecOps** depuis l'onglet **Équipe*
    - les limites CPU (`vCPU`) et RAM (`Mo`),
    - les réseaux Docker attachés (`frontend-net`, `backend-net`, `db-isolated`).
 3. Dans l'onglet **Images & Buildx Multi-Arch** :
-   - sélectionnez un preset `Dockerfile` (`NestJS`, `FastAPI`, `Go`, `Spring Boot`, `Laravel`) ou personnalisez-le,
+   - sélectionnez un preset `Dockerfile` (`NestJS 11`, `Next.js 15`, `FastAPI Python 3.13`, `Go 1.24`, `Spring Boot 3.4`, `Laravel 12 PHP 8.4`) ou personnalisez-le,
    - cochez les architectures cibles (`linux/amd64`, `linux/arm64`, `linux/arm/v7`),
    - générez `docker-bake.hcl` ou lancez le build multi-plateforme.
 4. Dans l'onglet **Éditeur `docker-compose.yml`** :
-   - insérez rapidement `+ PostgreSQL 16`, `+ Redis 7`, `+ RabbitMQ` ou `+ Worker Queue` puis enregistrez.
+   - insérez rapidement `+ PostgreSQL 17`, `+ Redis 7.4`, `+ RabbitMQ 4.0` ou `+ Worker Queue` puis enregistrez.
 
 ### Étape D — Exécuter les migrations, seeds et requêtes SQL/Redis
 1. Ouvrez **Docker → DB, Migrations & Console**.
 2. Sélectionnez le dépôt actif et le framework adapté à votre stack :
-   - **NestJS / Node.js** → `Prisma` ou `TypeORM`
-   - **Python / FastAPI** → `Alembic`
-   - **Laravel / PHP** → `Artisan`
-   - **Spring Boot / Java** → `Flyway`
+   - **NestJS 11 / Node 22** → `Prisma 6` ou `TypeORM`
+   - **FastAPI 0.115 / Python 3.13** → `Alembic`
+   - **Laravel 12 / PHP 8.4** → `Artisan`
+   - **Spring Boot 3.4 / Java 21** → `Flyway`
 3. Actions disponibles en 1 clic :
    - **Initialiser** : crée le squelette de migration dans le dépôt s'il n'existe pas encore (ex. `prisma/schema.prisma`, `alembic/versions/`, `database/migrations/`, `sql/V1__init.sql`).
    - **Statut** : vérifie l'état des migrations.
@@ -96,12 +100,17 @@ Votre compte est créé par le **Responsable SecOps** depuis l'onglet **Équipe*
    - sélectionnez un endpoint détecté pour pré-remplir méthode, URL et corps JSON,
    - cliquez sur **Envoyer** pour inspecter le code HTTP, la latence en `ms`, les en-têtes et le JSON formaté.
 
-### Étape F — Synchroniser avec GitHub et basculer en production
-1. Ouvrez **Git Sync → Opérations Bidirectionnelles** :
-   - inspectez les différences dans **Fichiers & Diff**,
-   - utilisez **Serveur → GitHub (Push)** ou **Synchroniser (2 Sens)** avec un message de commit clair.
-2. Avant une mise en production, faites une sauvegarde dans **Docker → Sauvegardes DB & Volumes**.
-3. Dans **Déployer → Blue/Green & Durcissement**, validez le déploiement en `staging` puis basculez le trafic vers `production` sans coupure de service.
+### Étape F — Pipelines CI/CD, Previews PR & Bascule Blue/Green réelle
+1. Ouvrez **Déployer → CI/CD & Previews PR** :
+   - générez et poussez `.github/workflows/ci-cd.yml` adapté à la stack détectée (lint, tests unitaires, build Docker multi-arch, déploiement PR/production),
+   - inspectez les exécutions GitHub Actions en direct ou déclenchez un `workflow_dispatch`,
+   - créez manuellement ou via webhook GitHub `pull_request` (`opened` / `synchronize` / `reopened` / `closed`) un environnement de prévisualisation isolé (`pr-<N>.domaine`) avec sonde `/health` et suppression automatique à la fermeture de la PR.
+2. Ouvrez **Git Sync → Opérations Bidirectionnelles** pour inspecter **Fichiers & Diff** et pousser vos changements (avec tag automatique `backup/pre-sync-*`).
+3. Avant une mise en production, faites une sauvegarde dans **Docker → Sauvegardes DB & Volumes**.
+4. Dans **Déployer → Blue/Green & Durcissement** :
+   - exécutez le déploiement du slot candidat (`:port` ou `:port+100`) en local Docker ou sur le nœud Linux distant via **SSH Ed25519**,
+   - le système vérifie réellement `/health` ; en cas d'échec, le slot candidat est stoppé et l'ancien slot reste actif (rollback automatique),
+   - en cas de succès, la configuration **Nginx** (`/etc/nginx/conf.d/<slug>.conf`) ou **Traefik** (`/etc/traefik/dynamic/<slug>.yml`) est mise à jour et rechargée sans coupure.
 
 ---
 

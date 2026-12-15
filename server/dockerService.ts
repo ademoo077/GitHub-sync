@@ -1173,7 +1173,7 @@ export async function getWorkspaceCompose(repoId: string): Promise<{
     return {
       repoId,
       fileName: 'docker-compose.yml',
-      yaml: `services:\n  app:\n    image: node:20-alpine\n    container_name: ${repoId}-app\n    restart: unless-stopped\n    ports:\n      - "3000:3000"\n    networks:\n      - frontend-net\n\nnetworks:\n  frontend-net:\n    driver: bridge\n`,
+      yaml: `services:\n  app:\n    image: node:22-alpine\n    container_name: ${repoId}-app\n    restart: unless-stopped\n    ports:\n      - "3000:3000"\n    networks:\n      - frontend-net\n\nnetworks:\n  frontend-net:\n    driver: bridge\n`,
     };
   }
   return {
@@ -1289,17 +1289,37 @@ export async function listDockerImages(): Promise<DockerImageInfo[]> {
 
 export function getDockerfilePreset(stack: string): string {
   switch (stack) {
-    case 'nestjs':
     case 'nextjs-node':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM node:20-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
+COPY --from=builder --chown=appuser:appgroup /app/.next/standalone ./
+COPY --from=builder --chown=appuser:appgroup /app/.next/static ./.next/static
+USER 1000:1000
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=4s --retries=3 CMD wget -qO- http://127.0.0.1:3000/api/health || exit 1
+CMD ["node", "server.js"]
+`;
+    case 'nestjs':
+      return `# syntax=docker/dockerfile:1.7
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npx prisma generate || true
+RUN npm run build
+
+FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
@@ -1313,13 +1333,13 @@ CMD ["node", "dist/main.js"]
 `;
     case 'python-fastapi':
       return `# syntax=docker/dockerfile:1.7
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-FROM python:3.12-slim AS runner
+FROM python:3.13-slim AS runner
 WORKDIR /app
 RUN groupadd -g 1000 appgroup && useradd -u 1000 -g appgroup -m appuser
 COPY --from=builder /install /usr/local
@@ -1331,7 +1351,7 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--worker
 `;
     case 'go-microservice':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -1367,10 +1387,10 @@ ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
     case 'laravel-php':
     default:
       return `# syntax=docker/dockerfile:1.7
-FROM php:8.3-fpm-alpine AS base
+FROM php:8.4-fpm-alpine AS base
 WORKDIR /var/www/html
-RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev zip unzip curl \\
-  && docker-php-ext-install pdo_mysql mbstring bcmath opcache
+RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev postgresql-dev zip unzip curl \\
+  && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath opcache
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY . .
 RUN composer install --no-dev --optimize-autoloader --no-interaction \\

@@ -4,14 +4,21 @@ import {
   ArrowDownToLine,
   ArrowLeftRight,
   ArrowUpFromLine,
+  Check,
   CheckCircle2,
+  CloudUpload,
+  Copy,
+  ExternalLink,
+  FolderOpen,
   GitBranch,
   GitCommitHorizontal,
   History,
+  Lock,
   RefreshCw,
   RotateCcw,
   Server,
   Sparkles,
+  Unlock,
 } from 'lucide-react';
 import type { RepoStatusDetail } from '../types';
 
@@ -25,6 +32,13 @@ interface SyncOverviewProps {
   onResolveConflict: (filePath: string, resolution: 'ours' | 'theirs') => Promise<void>;
   onRollback: (tagName: string) => Promise<void>;
   onSimulateRemote: (fileName: string, content: string, commitMessage: string) => Promise<void>;
+  onLinkGithub?: (payload: {
+    repoName: string;
+    description?: string;
+    privateRepo?: boolean;
+    org?: string;
+    token?: string;
+  }) => Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -50,6 +64,7 @@ export function SyncOverview({
   onResolveConflict,
   onRollback,
   onSimulateRemote,
+  onLinkGithub,
   onOpenSettings,
 }: SyncOverviewProps) {
   const [commitMessage, setCommitMessage] = useState('');
@@ -58,8 +73,21 @@ export function SyncOverview({
   const [simContent, setSimContent] = useState(
     '# Plateforme Production\n\nMise à jour poussée depuis GitHub à ' + new Date().toLocaleTimeString('fr-FR') + '.\n'
   );
+  const [linkRepoName, setLinkRepoName] = useState(detail.repo.id);
+  const [linkOrg, setLinkOrg] = useState('');
+  const [linkPrivate, setLinkPrivate] = useState(true);
+  const [linkToken, setLinkToken] = useState('');
+  const [copiedPath, setCopiedPath] = useState(false);
 
   const isBusy = busyAction !== null;
+  const effectiveWsPath = detail.repo.workspacePath || `.git-sync-workspaces/${detail.repo.id}`;
+  const fullWsPath = detail.repo.absoluteWorkspacePath || effectiveWsPath;
+
+  const handleCopyWorkspace = () => {
+    void navigator.clipboard?.writeText(fullWsPath);
+    setCopiedPath(true);
+    setTimeout(() => setCopiedPath(false), 1800);
+  };
 
   const handleSync = async () => {
     await onBidirectionalSync(commitMessage);
@@ -79,9 +107,9 @@ export function SyncOverview({
   return (
     <div className="space-y-6">
       {/* Topology & Action Strip */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-6">
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800/90">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
                 {detail.repo.name}
@@ -106,12 +134,12 @@ export function SyncOverview({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onFetch}
               disabled={isBusy}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 min-h-[38px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'fetch' ? 'animate-spin' : ''}`} />
               Inspecter (Fetch)
@@ -119,7 +147,7 @@ export function SyncOverview({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 min-h-[38px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Paramètres de sync
             </button>
@@ -129,8 +157,8 @@ export function SyncOverview({
         {/* Bidirectional Flow Diagram */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 py-6">
           {/* Server Node */}
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#06090F] p-4 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#06090F] p-4 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
                 <Server className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
                 <span>Serveur Déployé</span>
@@ -139,8 +167,21 @@ export function SyncOverview({
                 {detail.changes.length} modif{detail.changes.length > 1 ? 's' : ''}
               </span>
             </div>
-            <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <div className="font-mono truncate">{detail.repo.workspaceFolder}</div>
+            <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono truncate text-slate-800 dark:text-slate-200" title={fullWsPath}>
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                  <span className="truncate">{effectiveWsPath}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyWorkspace}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-semibold hover:bg-white dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                >
+                  {copiedPath ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  {copiedPath ? 'Copié' : 'Copier'}
+                </button>
+              </div>
               <div className="tabular-nums">
                 Commits en avance à pousser :{' '}
                 <strong className="font-mono text-slate-900 dark:text-slate-100">
@@ -193,7 +234,19 @@ export function SyncOverview({
             </div>
             <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
               <div className="font-mono truncate">
-                {detail.repo.githubOwnerRepo || 'origin (miroir bare local)'}
+                {detail.repo.githubOwnerRepo ? (
+                  <a
+                    href={`https://github.com/${detail.repo.githubOwnerRepo}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-cyan-600 dark:text-cyan-400 hover:underline"
+                  >
+                    <span>{detail.repo.githubOwnerRepo}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                ) : (
+                  'origin (miroir bare local)'
+                )}
               </div>
               <div className="tabular-nums">
                 {detail.githubMeta
@@ -404,50 +457,121 @@ export function SyncOverview({
             )}
           </section>
 
-          {/* Sandbox Remote Simulator */}
+          {/* Sandbox Remote Simulator + GitHub Promotion */}
           {detail.repo.isSandbox ? (
-            <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-5">
-              <div className="flex items-center gap-2 mb-2">
-                <Sparkles className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Simulateur de commit GitHub
-                </h3>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                Simulez une modification faite directement sur GitHub pour tester la détection de dérive, le pull ou un conflit bidirectionnel.
-              </p>
-              <form onSubmit={handleSimulate} className="space-y-2.5">
-                <input
-                  type="text"
-                  value={simFile}
-                  onChange={(e) => setSimFile(e.target.value)}
-                  placeholder="Fichier (ex: README.md)"
-                  className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                />
-                <input
-                  type="text"
-                  value={simMsg}
-                  onChange={(e) => setSimMsg(e.target.value)}
-                  placeholder="Message du commit distant"
-                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                />
-                <textarea
-                  rows={3}
-                  value={simContent}
-                  onChange={(e) => setSimContent(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  disabled={isBusy}
-                  className="w-full px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  {busyAction === 'simulate'
-                    ? 'Création du commit distant...'
-                    : 'Simuler un push sur GitHub'}
-                </button>
-              </form>
-            </section>
+            <div className="space-y-6">
+              {onLinkGithub && (
+                <section className="rounded-xl border border-cyan-200 dark:border-cyan-900/60 bg-cyan-50/40 dark:bg-cyan-950/15 p-5">
+                  <div className="flex items-center gap-2 mb-2">
+                    <CloudUpload className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Publier ce projet sur GitHub
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                    Crée automatiquement le dépôt sur GitHub et pousse le code existant tout en conservant la synchronisation bidirectionnelle.
+                  </p>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      await onLinkGithub({
+                        repoName: linkRepoName.trim() || detail.repo.id,
+                        privateRepo: linkPrivate,
+                        org: linkOrg.trim() || undefined,
+                        token: linkToken.trim() || undefined,
+                      });
+                      setLinkToken('');
+                    }}
+                    className="space-y-2.5"
+                  >
+                    <input
+                      type="text"
+                      required
+                      value={linkRepoName}
+                      onChange={(e) => setLinkRepoName(e.target.value)}
+                      placeholder="nom-du-depot-github"
+                      className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={linkOrg}
+                        onChange={(e) => setLinkOrg(e.target.value)}
+                        placeholder="Org (optionnelle)"
+                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setLinkPrivate((p) => !p)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] cursor-pointer"
+                      >
+                        {linkPrivate ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        {linkPrivate ? 'Privé' : 'Public'}
+                      </button>
+                    </div>
+                    <input
+                      type="password"
+                      value={linkToken}
+                      onChange={(e) => setLinkToken(e.target.value)}
+                      placeholder="PAT GitHub (optionnel si GITHUB_TOKEN actif)"
+                      className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isBusy}
+                      className="w-full px-3.5 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      {busyAction === 'link-github'
+                        ? 'Création & Push GitHub...'
+                        : 'Créer le dépôt sur GitHub & Pousser'}
+                    </button>
+                  </form>
+                </section>
+              )}
+
+              <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-5">
+                <div className="flex items-center gap-2 mb-2">
+                  <Sparkles className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Simulateur de commit GitHub
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                  Simulez une modification faite directement sur GitHub pour tester la détection de dérive, le pull ou un conflit bidirectionnel.
+                </p>
+                <form onSubmit={handleSimulate} className="space-y-2.5">
+                  <input
+                    type="text"
+                    value={simFile}
+                    onChange={(e) => setSimFile(e.target.value)}
+                    placeholder="Fichier (ex: README.md)"
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                  />
+                  <input
+                    type="text"
+                    value={simMsg}
+                    onChange={(e) => setSimMsg(e.target.value)}
+                    placeholder="Message du commit distant"
+                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                  />
+                  <textarea
+                    rows={3}
+                    value={simContent}
+                    onChange={(e) => setSimContent(e.target.value)}
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="w-full px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {busyAction === 'simulate'
+                      ? 'Création du commit distant...'
+                      : 'Simuler un push sur GitHub'}
+                  </button>
+                </form>
+              </section>
+            </div>
           ) : (
             <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-5">
               <div className="flex items-center gap-2 mb-2">

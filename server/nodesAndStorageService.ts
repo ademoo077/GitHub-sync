@@ -5,6 +5,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import ssh2, { type Client as SshClient, type SFTPWrapper } from 'ssh2';
+const { Client: SshClientCtor, utils: ssh2Utils } = ssh2;
 import { getBackupsOverview } from './backupService.ts';
 import { decryptSecretText, encryptSecretText } from './envVaultService.ts';
 
@@ -16,8 +18,21 @@ const BACKUPS_ARCHIVES_DIR = path.join(WORKSPACES_ROOT, '_backups', 'archives');
 const NODES_FILE = path.join(INFRA_DIR, 'server-nodes.json');
 const MINIO_FILE = path.join(INFRA_DIR, 'minio-storage.json');
 const S3_SYNC_LOG_FILE = path.join(INFRA_DIR, 'minio-sync-logs.json');
+const SAFE_NODE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const SAFE_REMOTE_APP_DIR_REGEX = /^\/(?:opt|srv)\/secops-apps\/[a-zA-Z0-9._-]+$/;
 
 export type NodeRole = 'control-plane' | 'web-edge' | 'database' | 'staging' | 'backup';
+
+export interface NodeCapabilities {
+  osInfo: string;
+  dockerAvailable: boolean;
+  composeAvailable: boolean;
+  nginxAvailable: boolean;
+  traefikAvailable: boolean;
+  gitAvailable: boolean;
+  sshAuthOk: boolean;
+  checkedAt: string;
+}
 
 export interface ServerNode {
   id: string;
@@ -30,6 +45,8 @@ export interface ServerNode {
   authMethod: 'ed25519-key' | 'local-host';
   publicKeyFingerprint?: string;
   publicKeyText?: string;
+  knownHostFingerprint?: string;
+  capabilities?: NodeCapabilities;
   status: 'online' | 'offline' | 'untested';
   lastLatencyMs: number | null;
   lastBanner: string | null;
@@ -90,27 +107,116 @@ async function writeJson(filePath: string, data: unknown): Promise<void> {
   await fs.writeFile(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
-function generateEd25519Keypair(): {
+export function shellQuote(val: string): string {
+  return `'${val.replace(/'/g, `'\\''`)}'`;
+}
+
+function spkiPemToOpenSshEd25519(spkiPem: string, comment = 'secops-wilaya-alger'): {
+  publicKeyText: string;
+  fingerprint: string;
+} | null {
+  try {
+    const pubKeyObj = crypto.createPublicKey(spkiPem);
+    const der = pubKeyObj.export({ type: 'spki', format: 'der' }) as Buffer;
+    if (der.length < 32) return null;
+    const raw32 = der.subarray(der.length - 32);
+    const keyType = Buffer.from('ssh-ed25519', 'utf8');
+    const typeLen = Buffer.alloc(4);
+    typeLen.writeUInt32BE(keyType.length, 0);
+    const keyLen = Buffer.alloc(4);
+    keyLen.writeUInt32BE(raw32.length, 0);
+    const wire = Buffer.concat([typeLen, keyType, keyLen, raw32]);
+    const fp = crypto.createHash('sha256').update(wire).digest('base64').replace(/=+$/, '');
+    return {
+      publicKeyText: `ssh-ed25519 ${wire.toString('base64')} ${comment}`,
+      fingerprint: `SHA256:${fp}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function fingerprintOpenSshPublicLine(openSshLine: string): string | null {
+  try {
+    const parts = openSshLine.trim().split(/\s+/);
+    if (parts.length < 2) return null;
+    const wire = Buffer.from(parts[1], 'base64');
+    const fp = crypto.createHash('sha256').update(wire).digest('base64').replace(/=+$/, '');
+    return `SHA256:${fp}`;
+  } catch {
+    return null;
+  }
+}
+
+function generateEd25519Keypair(comment = 'secops-wilaya-alger'): {
   publicKeyText: string;
   fingerprint: string;
   privateKeyPem: string;
 } {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
-  const pubDer = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
-  const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
-  const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
-  const fp = crypto.createHash('sha256').update(pubDer).digest('base64').replace(/=+$/, '');
+  const pair = ssh2Utils.generateKeyPairSync('ed25519', { comment });
+  const fp =
+    fingerprintOpenSshPublicLine(pair.public) ||
+    `SHA256:${crypto.createHash('sha256').update(pair.public).digest('base64').replace(/=+$/, '')}`;
   return {
-    publicKeyText: pubPem.trim(),
-    fingerprint: `SHA256:${fp}`,
-    privateKeyPem: privPem,
+    publicKeyText: pair.public.trim(),
+    fingerprint: fp,
+    privateKeyPem: pair.private,
+  };
+}
+
+async function detectLocalCapabilities(): Promise<NodeCapabilities> {
+  const hasBin = async (bin: string) =>
+    execFileAsync('which', [bin], { timeout: 2000 })
+      .then(() => true)
+      .catch(() => false);
+
+  const [dockerAvailable, nginxAvailable, traefikAvailable, gitAvailable] = await Promise.all([
+    hasBin('docker'),
+    hasBin('nginx'),
+    hasBin('traefik'),
+    hasBin('git'),
+  ]);
+
+  let composeAvailable = false;
+  if (dockerAvailable) {
+    composeAvailable = await execFileAsync('docker', ['compose', 'version'], { timeout: 2500 })
+      .then(() => true)
+      .catch(() => hasBin('docker-compose'));
+  }
+
+  return {
+    osInfo: `${os.type()} ${os.release()} (${os.arch()})`,
+    dockerAvailable,
+    composeAvailable,
+    nginxAvailable,
+    traefikAvailable,
+    gitAvailable,
+    sshAuthOk: true,
+    checkedAt: new Date().toISOString(),
   };
 }
 
 async function ensureLocalNodeSeeded(): Promise<ServerNode[]> {
   const existing = await readJson<ServerNode[]>(NODES_FILE, []);
-  if (existing.length > 0) return existing;
+  if (existing.length > 0) {
+    let changed = false;
+    for (const n of existing) {
+      if (n.publicKeyText && n.publicKeyText.startsWith('-----BEGIN PUBLIC KEY-----')) {
+        const converted = spkiPemToOpenSshEd25519(n.publicKeyText, `secops-${n.id}`);
+        if (converted) {
+          n.publicKeyText = converted.publicKeyText;
+          n.publicKeyFingerprint = converted.fingerprint;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await writeJson(NODES_FILE, existing);
+    }
+    return existing;
+  }
 
+  const caps = await detectLocalCapabilities();
   const localNode: ServerNode = {
     id: 'node-local-primary',
     name: `Serveur Principal (${os.hostname()})`,
@@ -120,9 +226,10 @@ async function ensureLocalNodeSeeded(): Promise<ServerNode[]> {
     sshPort: 22,
     sshUser: 'root',
     authMethod: 'local-host',
+    capabilities: caps,
     status: 'online',
     lastLatencyMs: 1,
-    lastBanner: `Hôte local ${os.type()} ${os.release()} (${os.arch()})`,
+    lastBanner: `Hôte local ${caps.osInfo}`,
     lastCheckedAt: new Date().toISOString(),
     createdAt: new Date().toISOString(),
   };
@@ -158,8 +265,8 @@ export async function addServerNode(input: {
     throw new Error('Port SSH invalide.');
   }
 
-  const kp = generateEd25519Keypair();
   const id = `node-${crypto.randomBytes(4).toString('hex')}`;
+  const kp = generateEd25519Keypair(`secops-${id}@wilaya-alger`);
 
   // Encrypt private key in vault store
   const keysFile = path.join(INFRA_DIR, 'node-keys.json');
@@ -190,6 +297,28 @@ export async function addServerNode(input: {
   return node;
 }
 
+export async function regenerateServerNodeKey(id: string): Promise<ServerNode> {
+  if (!SAFE_NODE_ID_REGEX.test(id) || id === 'node-local-primary') {
+    throw new Error('Rotation de clé réservée aux nœuds SSH distants.');
+  }
+  const nodes = await ensureLocalNodeSeeded();
+  const node = nodes.find((n) => n.id === id);
+  if (!node) throw new Error('Nœud introuvable.');
+
+  const kp = generateEd25519Keypair(`secops-${id}@wilaya-alger`);
+  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysMap = await readJson<Record<string, unknown>>(keysFile, {});
+  keysMap[id] = await encryptSecretText(kp.privateKeyPem);
+  await writeJson(keysFile, keysMap);
+
+  node.publicKeyFingerprint = kp.fingerprint;
+  node.publicKeyText = kp.publicKeyText;
+  node.status = 'untested';
+  node.lastBanner = 'Nouvelle clé Ed25519 générée — autorisez-la dans ~/.ssh/authorized_keys';
+  await writeJson(NODES_FILE, nodes);
+  return node;
+}
+
 export async function removeServerNode(id: string): Promise<void> {
   if (id === 'node-local-primary') {
     throw new Error('Le nœud principal local ne peut pas être supprimé.');
@@ -199,6 +328,12 @@ export async function removeServerNode(id: string): Promise<void> {
     NODES_FILE,
     nodes.filter((n) => n.id !== id)
   );
+  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysMap = await readJson<Record<string, unknown>>(keysFile, {});
+  if (id in keysMap) {
+    delete keysMap[id];
+    await writeJson(keysFile, keysMap);
+  }
 }
 
 function probeTcpSshBanner(host: string, port: number): Promise<{
@@ -212,7 +347,6 @@ function probeTcpSshBanner(host: string, port: number): Promise<{
     let banner = '';
 
     socket.on('connect', () => {
-      // Wait briefly for SSH-2.0 banner
       setTimeout(() => {
         const latencyMs = Math.max(1, Date.now() - start);
         socket.end();
@@ -247,28 +381,465 @@ function probeTcpSshBanner(host: string, port: number): Promise<{
   });
 }
 
+async function getDecryptedNodeCredentials(nodeId: string): Promise<{
+  node: ServerNode;
+  privateKeyPem: string;
+}> {
+  if (!SAFE_NODE_ID_REGEX.test(nodeId)) {
+    throw new Error('Identifiant de nœud invalide.');
+  }
+  const nodes = await ensureLocalNodeSeeded();
+  const node = nodes.find((n) => n.id === nodeId);
+  if (!node) throw new Error('Nœud serveur introuvable.');
+  if (node.authMethod !== 'ed25519-key') {
+    throw new Error('Ce nœud n’utilise pas l’authentification SSH distante.');
+  }
+  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysMap = await readJson<Record<string, { iv: string; tag: string; ciphertext: string }>>(keysFile, {});
+  const encrypted = keysMap[nodeId];
+  if (!encrypted) {
+    throw new Error(`Clé privée Ed25519 introuvable pour le nœud ${node.name}.`);
+  }
+  const privateKeyPem = await decryptSecretText(encrypted);
+  return { node, privateKeyPem };
+}
+
+function execOnClient(
+  conn: SshClient,
+  command: string,
+  timeoutMs = 60000
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timeout commande SSH (${timeoutMs} ms)`));
+      }
+    }, timeoutMs);
+
+    conn.exec(command, (err, stream) => {
+      if (err) {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+        return;
+      }
+
+      let stdout = '';
+      let stderr = '';
+      stream.on('data', (chunk: Buffer) => {
+        if (stdout.length < 128_000) stdout += chunk.toString('utf-8');
+      });
+      stream.stderr.on('data', (chunk: Buffer) => {
+        if (stderr.length < 128_000) stderr += chunk.toString('utf-8');
+      });
+      stream.on('close', (code: number | null) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve({ exitCode: code ?? 0, stdout: stdout.trim(), stderr: stderr.trim() });
+        }
+      });
+    });
+  });
+}
+
+async function withSshSession<T>(
+  nodeId: string,
+  fn: (ctx: { node: ServerNode; conn: SshClient; hostFingerprint: string }) => Promise<T>,
+  readyTimeoutMs = 9000
+): Promise<T> {
+  const { node, privateKeyPem } = await getDecryptedNodeCredentials(nodeId);
+  const targetHost = node.wireguardIp || node.host;
+
+  let capturedFingerprint = '';
+  let hostKeyMismatch = false;
+
+  const conn = new SshClientCtor();
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      conn.once('ready', () => resolve());
+      conn.once('error', (err) => {
+        if (hostKeyMismatch) {
+          reject(
+            new Error(
+              `Empreinte hôte SSH modifiée sur ${targetHost} (attendu ${node.knownHostFingerprint}, reçu ${capturedFingerprint}). Connexion bloquée par sécurité.`
+            )
+          );
+          return;
+        }
+        reject(err);
+      });
+
+      conn.connect({
+        host: targetHost,
+        port: node.sshPort,
+        username: node.sshUser,
+        privateKey: privateKeyPem,
+        readyTimeout: readyTimeoutMs,
+        hostVerifier: (key: Buffer) => {
+          const digest = crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+          capturedFingerprint = `SHA256:${digest}`;
+          if (node.knownHostFingerprint && node.knownHostFingerprint !== capturedFingerprint) {
+            hostKeyMismatch = true;
+            return false;
+          }
+          return true;
+        },
+      });
+    });
+
+    // Save TOFU host fingerprint on first successful verification
+    if (!node.knownHostFingerprint && capturedFingerprint) {
+      const nodes = await ensureLocalNodeSeeded();
+      const target = nodes.find((n) => n.id === nodeId);
+      if (target) {
+        target.knownHostFingerprint = capturedFingerprint;
+        await writeJson(NODES_FILE, nodes);
+      }
+    }
+
+    return await fn({ node, conn, hostFingerprint: capturedFingerprint });
+  } finally {
+    try {
+      conn.end();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+export async function execRemoteSshCommand(
+  nodeId: string,
+  command: string,
+  timeoutMs = 60000
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return withSshSession(nodeId, ({ conn }) => execOnClient(conn, command, timeoutMs));
+}
+
+function openSftp(conn: SshClient): Promise<SFTPWrapper> {
+  return new Promise((resolve, reject) => {
+    conn.sftp((err, sftp) => {
+      if (err) reject(err);
+      else resolve(sftp);
+    });
+  });
+}
+
+function sftpFastPut(sftp: SFTPWrapper, localPath: string, remotePath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.fastPut(localPath, remotePath, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+function sftpWriteFile(
+  sftp: SFTPWrapper,
+  remotePath: string,
+  content: string,
+  mode = 0o600
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stream = sftp.createWriteStream(remotePath, { mode });
+    stream.on('error', (err: Error) => reject(err));
+    stream.on('close', () => resolve());
+    stream.end(Buffer.from(content, 'utf-8'));
+  });
+}
+
+export async function syncWorkspaceOverSsh(opts: {
+  nodeId: string;
+  localDir: string;
+  remoteDir: string;
+  envContent?: string;
+}): Promise<{ remoteDir: string; bytesSent: number; stdout: string }> {
+  if (!SAFE_REMOTE_APP_DIR_REGEX.test(opts.remoteDir)) {
+    throw new Error(`Chemin distant non autorisé : ${opts.remoteDir}`);
+  }
+  const tmpTar = path.join(os.tmpdir(), `secops-bundle-${crypto.randomBytes(6).toString('hex')}.tar.gz`);
+  const remoteTar = `/tmp/secops-bundle-${crypto.randomBytes(6).toString('hex')}.tar.gz`;
+
+  try {
+    await execFileAsync(
+      'tar',
+      [
+        '--exclude=.git',
+        '--exclude=node_modules',
+        '--exclude=vendor',
+        '--exclude=.venv',
+        '--exclude=target',
+        '--exclude=.env',
+        '-czf',
+        tmpTar,
+        '-C',
+        opts.localDir,
+        '.',
+      ],
+      { timeout: 30000 }
+    );
+    const stat = await fs.stat(tmpTar);
+
+    const out = await withSshSession(opts.nodeId, async ({ conn }) => {
+      const mk = await execOnClient(conn, `mkdir -p ${shellQuote(opts.remoteDir)}`, 15000);
+      if (mk.exitCode !== 0) {
+        throw new Error(`Création répertoire distant impossible : ${mk.stderr || mk.stdout}`);
+      }
+
+      const sftp = await openSftp(conn);
+      await sftpFastPut(sftp, tmpTar, remoteTar);
+
+      const extractCmd = `tar -xzf ${shellQuote(remoteTar)} -C ${shellQuote(opts.remoteDir)} && rm -f ${shellQuote(remoteTar)}`;
+      const ext = await execOnClient(conn, extractCmd, 45000);
+      if (ext.exitCode !== 0) {
+        throw new Error(`Extraction archive distante échouée : ${ext.stderr || ext.stdout}`);
+      }
+
+      if (opts.envContent !== undefined) {
+        await sftpWriteFile(sftp, `${opts.remoteDir}/.env`, opts.envContent, 0o600);
+      }
+
+      return ext.stdout;
+    });
+
+    return { remoteDir: opts.remoteDir, bytesSent: stat.size, stdout: out };
+  } finally {
+    await fs.rm(tmpTar, { force: true }).catch(() => {});
+  }
+}
+
+export async function writeRemoteFileOverSsh(opts: {
+  nodeId: string;
+  remotePath: string;
+  content: string;
+  sudoFallback?: boolean;
+}): Promise<{ writtenPath: string; usedSudo: boolean }> {
+  if (!/^\/(?:etc\/nginx|etc\/traefik|opt\/secops-apps|srv\/secops-apps)\/[a-zA-Z0-9._/-]+$/.test(opts.remotePath) || opts.remotePath.includes('..')) {
+    throw new Error(`Chemin de configuration distant non autorisé : ${opts.remotePath}`);
+  }
+
+  return withSshSession(opts.nodeId, async ({ conn }) => {
+    const sftp = await openSftp(conn);
+    try {
+      await sftpWriteFile(sftp, opts.remotePath, opts.content, 0o644);
+      return { writtenPath: opts.remotePath, usedSudo: false };
+    } catch (err) {
+      if (!opts.sudoFallback) throw err;
+      const tmpRemote = `/tmp/secops-cfg-${crypto.randomBytes(5).toString('hex')}`;
+      await sftpWriteFile(sftp, tmpRemote, opts.content, 0o644);
+      const mv = await execOnClient(
+        conn,
+        `sudo -n mkdir -p ${shellQuote(path.posix.dirname(opts.remotePath))} && sudo -n mv ${shellQuote(tmpRemote)} ${shellQuote(opts.remotePath)}`,
+        15000
+      );
+      if (mv.exitCode !== 0) {
+        await execOnClient(conn, `rm -f ${shellQuote(tmpRemote)}`, 5000).catch(() => {});
+        throw new Error(
+          `Permission refusée pour écrire ${opts.remotePath} (${mv.stderr || mv.stdout}). Autorisez sudo NOPASSWD sur mv/nginx ou déployez avec un utilisateur autorisé.`
+        );
+      }
+      return { writtenPath: opts.remotePath, usedSudo: true };
+    }
+  });
+}
+
 export async function testServerNode(id: string): Promise<ServerNode> {
   const nodes = await ensureLocalNodeSeeded();
   const node = nodes.find((n) => n.id === id);
   if (!node) throw new Error('Serveur introuvable.');
 
   if (node.authMethod === 'local-host') {
+    const caps = await detectLocalCapabilities();
     node.status = 'online';
     node.lastLatencyMs = 1;
-    node.lastBanner = `Hôte local ${os.type()} ${os.release()}`;
+    node.capabilities = caps;
+    node.lastBanner = `Hôte local ${caps.osInfo}`;
     node.lastCheckedAt = new Date().toISOString();
     await writeJson(NODES_FILE, nodes);
     return node;
   }
 
   const targetHost = node.wireguardIp || node.host;
-  const res = await probeTcpSshBanner(targetHost, node.sshPort);
-  node.status = res.ok ? 'online' : 'offline';
-  node.lastLatencyMs = res.latencyMs;
-  node.lastBanner = res.banner;
-  node.lastCheckedAt = new Date().toISOString();
-  await writeJson(NODES_FILE, nodes);
-  return node;
+  const tcpRes = await probeTcpSshBanner(targetHost, node.sshPort);
+  if (!tcpRes.ok) {
+    node.status = 'offline';
+    node.lastLatencyMs = tcpRes.latencyMs;
+    node.lastBanner = tcpRes.banner;
+    node.capabilities = {
+      osInfo: 'Hôte injoignable',
+      dockerAvailable: false,
+      composeAvailable: false,
+      nginxAvailable: false,
+      traefikAvailable: false,
+      gitAvailable: false,
+      sshAuthOk: false,
+      checkedAt: new Date().toISOString(),
+    };
+    node.lastCheckedAt = new Date().toISOString();
+    await writeJson(NODES_FILE, nodes);
+    return node;
+  }
+
+  // Attempt real SSH2 authentication & host capability inspection
+  try {
+    const start = Date.now();
+    const inspect = await withSshSession(id, async ({ conn, hostFingerprint }) => {
+      const cmd = [
+        'echo "OS=$(uname -srm)"',
+        'command -v docker >/dev/null 2>&1 && echo "DOCKER=1" || echo "DOCKER=0"',
+        '(docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1) && echo "COMPOSE=1" || echo "COMPOSE=0"',
+        'command -v nginx >/dev/null 2>&1 && echo "NGINX=1" || echo "NGINX=0"',
+        'command -v traefik >/dev/null 2>&1 && echo "TRAEFIK=1" || echo "TRAEFIK=0"',
+        'command -v git >/dev/null 2>&1 && echo "GIT=1" || echo "GIT=0"',
+      ].join(' ; ');
+      const res = await execOnClient(conn, cmd, 12000);
+      return { res, hostFingerprint };
+    });
+
+    const lines = inspect.res.stdout.split('\n');
+    const getVal = (k: string) => lines.find((l) => l.startsWith(`${k}=`))?.slice(k.length + 1).trim() || '';
+    const caps: NodeCapabilities = {
+      osInfo: getVal('OS') || 'Linux SSH',
+      dockerAvailable: getVal('DOCKER') === '1',
+      composeAvailable: getVal('COMPOSE') === '1',
+      nginxAvailable: getVal('NGINX') === '1',
+      traefikAvailable: getVal('TRAEFIK') === '1',
+      gitAvailable: getVal('GIT') === '1',
+      sshAuthOk: true,
+      checkedAt: new Date().toISOString(),
+    };
+
+    node.status = 'online';
+    node.lastLatencyMs = Math.max(1, Date.now() - start);
+    node.knownHostFingerprint = inspect.hostFingerprint || node.knownHostFingerprint;
+    node.capabilities = caps;
+    node.lastBanner = `${tcpRes.banner} · Auth Ed25519 OK (${caps.osInfo})`;
+    node.lastCheckedAt = new Date().toISOString();
+    await writeJson(NODES_FILE, nodes);
+    return node;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Authentification Ed25519 refusée';
+    node.status = 'online';
+    node.lastLatencyMs = tcpRes.latencyMs;
+    node.capabilities = {
+      osInfo: tcpRes.banner,
+      dockerAvailable: false,
+      composeAvailable: false,
+      nginxAvailable: false,
+      traefikAvailable: false,
+      gitAvailable: false,
+      sshAuthOk: false,
+      checkedAt: new Date().toISOString(),
+    };
+    node.lastBanner = `${tcpRes.banner} · Auth SSH en attente (${reason.slice(0, 90)})`;
+    node.lastCheckedAt = new Date().toISOString();
+    await writeJson(NODES_FILE, nodes);
+    return node;
+  }
+}
+
+export type NodeDiagnosticCommand =
+  | 'system-info'
+  | 'docker-ps'
+  | 'nginx-test'
+  | 'disk-space'
+  | 'listening-ports';
+
+export async function execNodeDiagnostic(
+  nodeId: string,
+  commandKey: NodeDiagnosticCommand
+): Promise<{
+  nodeId: string;
+  nodeName: string;
+  commandKey: NodeDiagnosticCommand;
+  commandLabel: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}> {
+  const nodes = await ensureLocalNodeSeeded();
+  const node = nodes.find((n) => n.id === nodeId);
+  if (!node) throw new Error('Nœud serveur introuvable.');
+
+  const COMMANDS: Record<NodeDiagnosticCommand, { label: string; cmd: string; localArgs: [string, string[]] }> = {
+    'system-info': {
+      label: 'uname -a && uptime && free -m',
+      cmd: 'uname -a && uptime && (free -m || true)',
+      localArgs: ['uname', ['-a']],
+    },
+    'docker-ps': {
+      label: 'docker ps --format table',
+      cmd: 'docker ps --format "table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}"',
+      localArgs: ['docker', ['ps', '--format', 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}']],
+    },
+    'nginx-test': {
+      label: 'nginx -t',
+      cmd: 'sudo -n nginx -t 2>&1 || nginx -t 2>&1',
+      localArgs: ['nginx', ['-t']],
+    },
+    'disk-space': {
+      label: 'df -h / /opt',
+      cmd: 'df -h / /opt 2>/dev/null || df -h /',
+      localArgs: ['df', ['-h', '/']],
+    },
+    'listening-ports': {
+      label: 'ss -tulnp',
+      cmd: 'ss -tulnp 2>/dev/null | head -n 40 || netstat -tulnp 2>/dev/null | head -n 40',
+      localArgs: ['ss', ['-tulnp']],
+    },
+  };
+
+  const entry = COMMANDS[commandKey];
+  if (!entry) throw new Error('Commande de diagnostic non autorisée.');
+
+  const start = Date.now();
+  if (node.authMethod === 'local-host') {
+    try {
+      const { stdout, stderr } = await execFileAsync(entry.localArgs[0], entry.localArgs[1], {
+        timeout: 10000,
+      });
+      return {
+        nodeId: node.id,
+        nodeName: node.name,
+        commandKey,
+        commandLabel: entry.label,
+        exitCode: 0,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        durationMs: Date.now() - start,
+      };
+    } catch (err) {
+      const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+      return {
+        nodeId: node.id,
+        nodeName: node.name,
+        commandKey,
+        commandLabel: entry.label,
+        exitCode: typeof e.code === 'number' ? e.code : 1,
+        stdout: e.stdout?.trim() || '',
+        stderr: e.stderr?.trim() || e.message || 'Commande indisponible sur hôte local',
+        durationMs: Date.now() - start,
+      };
+    }
+  }
+
+  const res = await execRemoteSshCommand(node.id, entry.cmd, 20000);
+  return {
+    nodeId: node.id,
+    nodeName: node.name,
+    commandKey,
+    commandLabel: entry.label,
+    exitCode: res.exitCode,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    durationMs: Date.now() - start,
+  };
 }
 
 // ============================================================================
@@ -565,15 +1136,21 @@ export async function syncBackupsToMinio(): Promise<{
   return { syncedCount, failedCount, logs: merged };
 }
 
-export async function runRemoteSshCheck(nodeId: string): Promise<string> {
+export async function getServerNodeById(nodeId: string): Promise<ServerNode | undefined> {
   const nodes = await ensureLocalNodeSeeded();
-  const node = nodes.find((n) => n.id === nodeId);
-  if (!node) throw new Error('Nœud introuvable.');
-  if (node.authMethod === 'local-host') {
-    return 'Exécution directe sur le serveur local.';
+  return nodes.find((n) => n.id === nodeId);
+}
+
+export async function runRemoteSshCheck(nodeId: string): Promise<string> {
+  const updated = await testServerNode(nodeId);
+  if (updated.authMethod === 'local-host') {
+    return `Serveur local (${updated.capabilities?.osInfo || os.hostname()})${
+      updated.capabilities?.dockerAvailable ? ' · Docker actif' : ''
+    }`;
   }
-  const { stdout } = await execFileAsync('uname', ['-a'], { timeout: 2000 }).catch(() => ({
-    stdout: '',
-  }));
-  return stdout.trim() || `Cible configurée : ${node.sshUser}@${node.wireguardIp || node.host}:${node.sshPort}`;
+  const addr = `${updated.sshUser}@${updated.wireguardIp || updated.host}:${updated.sshPort}`;
+  if (updated.capabilities?.sshAuthOk) {
+    return `SSH Ed25519 OK sur ${addr} (${updated.capabilities.osInfo})`;
+  }
+  return `Nœud distant ${addr} — ${updated.lastBanner || 'SSH non authentifié'}`;
 }

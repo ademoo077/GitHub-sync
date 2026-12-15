@@ -23,8 +23,10 @@ import type { RepoStatusDetail } from '../types';
 
 export interface GuideNavigateTarget {
   tab: 'deploy' | 'docker' | 'sync' | 'logs';
-  deploySubView?: 'catalog' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
+  deploySubView?: 'catalog' | 'cicd' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
   dockerSubView?: 'containers' | 'observability' | 'db' | 'backups';
+  syncSubView?: 'operations' | 'files' | 'ideas';
+  repoId?: string;
 }
 
 interface BackendGuideViewProps {
@@ -135,6 +137,11 @@ const PRE_PROD_CHECKLIST: ReadonlyArray<ChecklistDefinition> = [
     hint: 'Docker → Observabilité → Inspecteur OpenAPI / Testeur HTTP',
   },
   {
+    id: 'cicd-preview',
+    label: 'Workflow .github/workflows/ci-cd.yml généré et Preview PR validée',
+    hint: 'Déployer → CI/CD & Previews PR (lint, tests, Docker Buildx et déploiement pr-<N>)',
+  },
+  {
     id: 'backup-snapshot',
     label: 'Sauvegarde base de données / volume créée avant bascule',
     hint: 'Docker → Sauvegardes DB & Volumes',
@@ -159,13 +166,13 @@ const WORKFLOW_CARDS: ReadonlyArray<{
 }> = [
   {
     step: '01',
-    title: 'Déployer une stack & gérer le coffre .env',
+    title: 'Créer le projet, GitHub & Coffre .env',
     summary:
-      'Générez un environnement complet (NestJS, FastAPI, Go, Spring Boot, Laravel, Next.js) et stockez vos variables sensibles hors Git.',
+      'Générez un projet complet (NestJS 11, Laravel 12, Next.js 15, FastAPI, Go 1.24, Spring Boot 3.4), créez son dépôt GitHub automatiquement et sécurisez les secrets.',
     actions: [
-      'Choisissez le modèle dans le Catalogue 1-Clic et ciblez staging.',
-      'Renseignez DATABASE_URL, REDIS_URL et JWT_SECRET dans le Coffre .env.',
-      'Lancez un scan anti-fuite avant tout push vers GitHub.',
+      'Sélectionnez la stack dans Déploiement 1-Clic et cochez « Créer sur GitHub ».',
+      'Activez l’installation automatique des dépendances (npm / composer si disponible).',
+      'Vérifiez vos secrets dans le Coffre .env et lancez un scan anti-fuite pré-push.',
     ],
     ctaLabel: 'Ouvrir Catalogue 1-Clic',
     target: { tab: 'deploy', deploySubView: 'catalog' },
@@ -178,8 +185,8 @@ const WORKFLOW_CARDS: ReadonlyArray<{
       'Créez ou modifiez les conteneurs, ajustez les quotas CPU/RAM, buildez en amd64/arm64 et éditez docker-compose.yml.',
     actions: [
       'Ajoutez ou modifiez ports, variables env et réseaux depuis Conteneurs.',
-      'Générez un Dockerfile multi-stage + docker-bake.hcl (amd64 / arm64).',
-      'Insérez PostgreSQL 16, Redis 7, RabbitMQ ou Worker en 1 clic dans Compose.',
+      'Générez un Dockerfile multi-stage (Node 22, PHP 8.4, Python 3.13, Go 1.24) + docker-bake.hcl.',
+      'Insérez PostgreSQL 17, Redis 7.4, RabbitMQ 4.0 ou Worker en 1 clic dans Compose.',
     ],
     ctaLabel: 'Ouvrir Studio Docker',
     target: { tab: 'docker', dockerSubView: 'containers' },
@@ -215,27 +222,27 @@ const WORKFLOW_CARDS: ReadonlyArray<{
   },
   {
     step: '05',
-    title: 'Git Sync Bidirectionnel & Rollback',
+    title: 'Pipelines CI/CD, Previews PR & Git Sync',
     summary:
-      'Éditez les fichiers déployés, inspectez les diffs et synchronisez avec GitHub tout en conservant un snapshot de secours.',
+      'Générez .github/workflows/ci-cd.yml adapté à votre stack, lancez des environnements de prévisualisation PR isolés et synchronisez avec GitHub.',
     actions: [
-      'Vérifiez vos modifications ligne par ligne dans Fichiers & Diff.',
-      'Poussez ou synchronisez avec création automatique de tag backup/pre-sync-*.',
-      'Restaurez instantanément un snapshot en cas de régression.',
+      'Générez et poussez le workflow CI/CD (lint, tests, Buildx, deploy) depuis CI/CD & Previews PR.',
+      'Suivez les exécutions GitHub Actions en direct ou créez une Preview PR (pr-<N>.domaine).',
+      'Synchronisez le code bidirectionnellement avec tags automatiques backup/pre-sync-*.',
     ],
-    ctaLabel: 'Ouvrir Git Sync',
-    target: { tab: 'sync' },
+    ctaLabel: 'Ouvrir CI/CD & Previews PR',
+    target: { tab: 'deploy', deploySubView: 'cicd' },
     icon: GitBranch,
   },
   {
     step: '06',
-    title: 'Sauvegarde & Bascule Blue/Green',
+    title: 'Déploiement SSH réel & Bascule Blue/Green',
     summary:
-      'Avant de passer en production, créez un snapshot des données puis basculez le trafic staging → production sans coupure.',
+      'Exécutez docker compose up -d --build en local ou via SSH Ed25519 sur un nœud distant, vérifiez /health et basculez Nginx/Traefik avec rollback auto.',
     actions: [
-      'Enregistrez une sauvegarde dans Sauvegardes DB & Volumes.',
-      'Vérifiez le score de durcissement Compose dans Blue/Green.',
-      'Déclenchez la bascule vers production après feu vert des tests.',
+      'Enregistrez une sauvegarde puis déployez le slot candidat (:port ou :port+100).',
+      'La console vérifie /health avant de basculer Nginx (/etc/nginx/conf.d/) ou Traefik.',
+      'En cas d’échec /health, le slot candidat est stoppé et le trafic reste protégé.',
     ],
     ctaLabel: 'Ouvrir Blue/Green',
     target: { tab: 'deploy', deploySubView: 'bluegreen' },
@@ -248,11 +255,11 @@ const FRAMEWORK_STACK_MAP: ReadonlyArray<{
   stack: string;
   files: string;
 }> = [
-  { framework: 'Prisma', stack: 'NestJS / Node.js', files: 'prisma/schema.prisma, prisma/migrations/' },
-  { framework: 'TypeORM', stack: 'NestJS / TypeScript', files: 'src/migrations/, ormconfig' },
-  { framework: 'Alembic', stack: 'Python / FastAPI', files: 'alembic.ini, alembic/versions/' },
-  { framework: 'Artisan', stack: 'Laravel / PHP 8.3', files: 'database/migrations/, database/seeders/' },
-  { framework: 'Flyway', stack: 'Java / Spring Boot', files: 'src/main/resources/db/migration/V*.sql' },
+  { framework: 'Prisma 6', stack: 'NestJS 11 / Node 22', files: 'prisma/schema.prisma, prisma/migrations/' },
+  { framework: 'TypeORM', stack: 'NestJS 11 / TypeScript 5.8', files: 'src/migrations/, ormconfig' },
+  { framework: 'Alembic', stack: 'FastAPI 0.115 / Python 3.13', files: 'alembic.ini, alembic/versions/' },
+  { framework: 'Artisan', stack: 'Laravel 12 / PHP 8.4', files: 'database/migrations/, database/seeders/' },
+  { framework: 'Flyway', stack: 'Spring Boot 3.4 / Java 21', files: 'src/main/resources/db/migration/V*.sql' },
 ];
 
 const ALLOWED_SHELL_COMMANDS = [

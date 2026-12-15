@@ -50,11 +50,12 @@ const ARCH_OPTIONS: ReadonlyArray<{ value: TargetArch; label: string }> = [
 ];
 
 const DOCKERFILE_PRESETS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'nestjs', label: 'NestJS / Node 20' },
-  { id: 'python-fastapi', label: 'Python FastAPI' },
-  { id: 'go-microservice', label: 'Go Distroless' },
-  { id: 'java-springboot', label: 'Spring Boot 21' },
-  { id: 'laravel-php', label: 'Laravel PHP 8.3' },
+  { id: 'nestjs', label: 'NestJS 11 / Node 22' },
+  { id: 'nextjs-node', label: 'Next.js 15 / Node 22' },
+  { id: 'python-fastapi', label: 'FastAPI / Python 3.13' },
+  { id: 'go-microservice', label: 'Go 1.24 Distroless' },
+  { id: 'java-springboot', label: 'Spring Boot 3.4 / Java 21' },
+  { id: 'laravel-php', label: 'Laravel 12 / PHP 8.4' },
 ];
 
 const COMPOSE_SNIPPETS: ReadonlyArray<{
@@ -65,10 +66,10 @@ const COMPOSE_SNIPPETS: ReadonlyArray<{
 }> = [
   {
     key: 'postgres',
-    label: '+ PostgreSQL 16',
+    label: '+ PostgreSQL 17',
     serviceName: 'postgres',
     block: `  postgres:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: app_db
@@ -81,10 +82,10 @@ const COMPOSE_SNIPPETS: ReadonlyArray<{
   },
   {
     key: 'redis',
-    label: '+ Redis 7',
+    label: '+ Redis 7.4',
     serviceName: 'redis',
     block: `  redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     command: redis-server --appendonly yes
     restart: unless-stopped
     networks:
@@ -92,10 +93,10 @@ const COMPOSE_SNIPPETS: ReadonlyArray<{
   },
   {
     key: 'rabbitmq',
-    label: '+ RabbitMQ',
+    label: '+ RabbitMQ 4.0',
     serviceName: 'rabbitmq',
     block: `  rabbitmq:
-    image: rabbitmq:3.13-management-alpine
+    image: rabbitmq:4.0-management-alpine
     restart: unless-stopped
     ports:
       - "15672:15672"
@@ -107,7 +108,7 @@ const COMPOSE_SNIPPETS: ReadonlyArray<{
     label: '+ Worker Queue',
     serviceName: 'worker',
     block: `  worker:
-    image: node:20-alpine
+    image: node:22-alpine
     command: node dist/worker.js
     restart: unless-stopped
     networks:

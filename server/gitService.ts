@@ -79,6 +79,8 @@ export interface RepoStatusDetail {
   repo: Omit<ManagedRepo, 'localPath' | 'bareRemotePath'> & {
     hasToken: boolean;
     workspaceFolder: string;
+    workspacePath: string;
+    absoluteWorkspacePath: string;
   };
   currentBranch: string;
   branches: string[];
@@ -251,7 +253,7 @@ export async function initializeWorkspaces(): Promise<void> {
       - backend-net
 
   postgres-db:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     container_name: postgres-primary
     ports:
       - "5432:5432"
@@ -332,7 +334,7 @@ networks:
       - backend-net
 
   postgres-db:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     container_name: postgres-primary
     ports:
       - "5432:5432"
@@ -559,6 +561,8 @@ export async function getRepoStatus(id: string): Promise<RepoStatusDetail> {
       lastSyncAt: repo.lastSyncAt,
       hasToken: Boolean(getEffectiveToken(repo.id)),
       workspaceFolder: path.basename(repo.localPath),
+      workspacePath: path.relative(process.cwd(), repo.localPath) || `.git-sync-workspaces/${path.basename(repo.localPath)}`,
+      absoluteWorkspacePath: repo.localPath,
     },
     currentBranch: parsed.branch || repo.branch,
     branches,
@@ -580,12 +584,144 @@ export async function listReposWithStatus(): Promise<RepoStatusDetail[]> {
   return results;
 }
 
+const SAFE_GITHUB_SLUG_REGEX = /^[a-zA-Z0-9._-]{1,100}$/;
+
+export async function getGithubConfigStatus(): Promise<{
+  envTokenConfigured: boolean;
+  githubUsername: string | null;
+}> {
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (!token) {
+    return { envTokenConfigured: false, githubUsername: null };
+  }
+  try {
+    const res = await fetch('https://api.github.com/user', {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'SecOps-Git-Sync-Wilaya-Alger',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      return { envTokenConfigured: true, githubUsername: null };
+    }
+    const data = (await res.json()) as { login?: string };
+    return {
+      envTokenConfigured: true,
+      githubUsername: typeof data.login === 'string' ? data.login : null,
+    };
+  } catch {
+    return { envTokenConfigured: true, githubUsername: null };
+  }
+}
+
+export async function createGithubRepository(input: {
+  repoName: string;
+  description?: string;
+  privateRepo?: boolean;
+  org?: string;
+  token?: string;
+}): Promise<{
+  fullName: string;
+  cloneUrl: string;
+  htmlUrl: string;
+  defaultBranch: string;
+}> {
+  const effectiveToken = input.token?.trim() || process.env.GITHUB_TOKEN?.trim();
+  if (!effectiveToken) {
+    throw new Error(
+      'Jeton GitHub (PAT) requis pour créer un dépôt sur GitHub. Saisissez un jeton avec la portée repo ou configurez GITHUB_TOKEN sur le serveur.'
+    );
+  }
+
+  const rawSlug = input.repoName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+
+  if (!rawSlug || !SAFE_GITHUB_SLUG_REGEX.test(rawSlug)) {
+    throw new Error('Nom de dépôt GitHub invalide (lettres, chiffres, tirets et points uniquement).');
+  }
+
+  const cleanOrg = input.org?.trim();
+  if (cleanOrg && !SAFE_GITHUB_SLUG_REGEX.test(cleanOrg)) {
+    throw new Error('Nom d’organisation GitHub invalide.');
+  }
+
+  const endpoint = cleanOrg
+    ? `https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/repos`
+    : 'https://api.github.com/user/repos';
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'Content-Type': 'application/json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'SecOps-Git-Sync-Wilaya-Alger',
+    },
+    body: JSON.stringify({
+      name: rawSlug,
+      description:
+        (input.description || '').trim() ||
+        'Plateforme gérée par SecOps & Git Sync — Cellule Technique de Numérisation · Wilaya d’Alger',
+      private: input.privateRepo !== false,
+      auto_init: false,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    full_name?: string;
+    clone_url?: string;
+    html_url?: string;
+    default_branch?: string;
+    message?: string;
+    errors?: Array<{ message?: string }>;
+  };
+
+  if (!res.ok) {
+    const detail = payload.errors?.[0]?.message || payload.message || `HTTP ${res.status}`;
+    if (res.status === 401) {
+      throw new Error('Jeton GitHub invalide ou expiré.');
+    }
+    if (res.status === 403) {
+      throw new Error(`Permissions insuffisantes sur le jeton GitHub (portée repo requise) : ${detail}`);
+    }
+    if (res.status === 422 && /already exists/i.test(detail)) {
+      throw new Error(`Le dépôt "${rawSlug}" existe déjà sur ce compte/organisation GitHub.`);
+    }
+    throw new Error(`Création du dépôt GitHub refusée : ${detail}`);
+  }
+
+  if (!payload.full_name || !payload.clone_url) {
+    throw new Error('Réponse GitHub incomplète lors de la création du dépôt.');
+  }
+
+  return {
+    fullName: payload.full_name,
+    cloneUrl: payload.clone_url,
+    htmlUrl: payload.html_url || `https://github.com/${payload.full_name}`,
+    defaultBranch: payload.default_branch || 'main',
+  };
+}
+
 export async function addRepo(input: {
   name?: string;
-  mode: 'github' | 'sandbox';
+  mode: 'github' | 'github-create' | 'sandbox';
   remoteUrl?: string;
   branch?: string;
   token?: string;
+  githubRepoName?: string;
+  description?: string;
+  privateRepo?: boolean;
+  org?: string;
+  skipInitialPush?: boolean;
 }): Promise<RepoStatusDetail> {
   await initializeWorkspaces();
   const repos = await readRegistry();
@@ -647,6 +783,71 @@ export async function addRepo(input: {
     return getRepoStatus(id);
   }
 
+  if (input.mode === 'github-create') {
+    const targetBranch = input.branch?.trim() ? assertSafeRef(input.branch) : 'main';
+    const token = input.token?.trim() || process.env.GITHUB_TOKEN?.trim();
+    const desiredSlug = (input.githubRepoName || input.name || id).trim();
+    const ghRepo = await createGithubRepository({
+      repoName: desiredSlug,
+      description: input.description,
+      privateRepo: input.privateRepo,
+      org: input.org,
+      token,
+    });
+
+    if (input.token?.trim()) {
+      sessionTokens.set(id, input.token.trim());
+    }
+
+    await fs.mkdir(workDir, { recursive: true });
+    await runGit(workDir, ['init', '-b', targetBranch]);
+    await ensureGitIdentity(workDir);
+    await fs.writeFile(
+      path.join(workDir, 'README.md'),
+      `# ${input.name?.trim() || ghRepo.fullName}\n\nDépôt créé automatiquement et géré par **SecOps & Git Sync**.\n`,
+      'utf-8'
+    );
+    await fs.writeFile(
+      path.join(workDir, '.gitignore'),
+      `node_modules/\nvendor/\n.venv/\n.env\n.env.*\n!.env.example\n`,
+      'utf-8'
+    );
+    await runGit(workDir, ['remote', 'add', 'origin', ghRepo.cloneUrl]);
+
+    if (!input.skipInitialPush) {
+      await runGit(workDir, ['add', '-A']);
+      await runGit(workDir, ['commit', '-m', 'chore: initialisation dépôt sur GitHub']);
+      await runGit(workDir, ['push', '-u', 'origin', targetBranch], token);
+    }
+
+    const displayName = (input.name || ghRepo.fullName).trim();
+    const created: ManagedRepo = {
+      id,
+      name: displayName,
+      localPath: workDir,
+      remoteUrl: ghRepo.cloneUrl,
+      githubOwnerRepo: ghRepo.fullName,
+      branch: targetBranch,
+      isSandbox: false,
+      policy: defaultPolicy(),
+      createdAt: new Date().toISOString(),
+      lastSyncAt: new Date().toISOString(),
+    };
+
+    await writeRegistry([...repos, created]);
+    addLog({
+      repoId: id,
+      repoName: displayName,
+      direction: 'server-to-github',
+      status: 'success',
+      summary: `Dépôt GitHub créé (${ghRepo.fullName})`,
+      details: `${input.privateRepo !== false ? 'Privé' : 'Public'} · Branche ${targetBranch}`,
+      durationMs: Date.now() - start,
+    });
+
+    return getRepoStatus(id);
+  }
+
   // Sandbox mode
   const slug = (input.name || id).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32) || id;
   const bareDir = path.join(REMOTES_ROOT, `${slug}-${crypto.randomBytes(2).toString('hex')}.git`);
@@ -661,7 +862,7 @@ export async function addRepo(input: {
     `# ${input.name || 'Nouveau Projet Serveur'}\n\nInitialisé pour la synchronisation bidirectionnelle.\n`,
     'utf-8'
   );
-  await fs.writeFile(path.join(workDir, '.gitignore'), `node_modules/\n.env\n`, 'utf-8');
+  await fs.writeFile(path.join(workDir, '.gitignore'), `node_modules/\nvendor/\n.env\n`, 'utf-8');
   await runGit(workDir, ['add', '.']);
   await runGit(workDir, ['commit', '-m', 'chore: dépôt initial']);
   await runGit(workDir, ['remote', 'add', 'origin', bareDir]);
@@ -693,6 +894,111 @@ export async function addRepo(input: {
   });
 
   return getRepoStatus(id);
+}
+
+export async function commitAndPushWorkspace(
+  id: string,
+  commitMessage: string
+): Promise<{ pushed: boolean; commitHash?: string; error?: string }> {
+  const repo = await getRepoOrThrow(id);
+  await ensureGitIdentity(repo.localPath);
+  await runGit(repo.localPath, ['add', '-A']);
+
+  const { stdout: statusOut } = await runGit(repo.localPath, ['status', '--porcelain']);
+  if (statusOut.trim()) {
+    await runGit(repo.localPath, ['commit', '-m', commitMessage || 'feat: scaffolding initial']);
+  }
+
+  const branch = assertSafeRef(repo.branch || 'main');
+  const { stdout: hashOut } = await runGit(repo.localPath, ['rev-parse', '--short', 'HEAD']).catch(() => ({
+    stdout: '',
+  }));
+
+  try {
+    await runGit(repo.localPath, ['push', '-u', 'origin', branch], getEffectiveToken(id));
+    repo.lastSyncAt = new Date().toISOString();
+    await updateRepoRecord(repo);
+    addLog({
+      repoId: repo.id,
+      repoName: repo.name,
+      direction: 'server-to-github',
+      status: 'success',
+      summary: repo.githubOwnerRepo
+        ? `Code initial poussé sur GitHub (${repo.githubOwnerRepo})`
+        : 'Code initial poussé sur origin',
+      details: `Branche ${branch} (${hashOut.trim() || 'HEAD'})`,
+      commitHash: hashOut.trim() || undefined,
+      durationMs: 250,
+    });
+    return { pushed: true, commitHash: hashOut.trim() || undefined };
+  } catch (err) {
+    return {
+      pushed: false,
+      commitHash: hashOut.trim() || undefined,
+      error: err instanceof Error ? err.message : 'Push GitHub échoué',
+    };
+  }
+}
+
+export async function linkRepoToGithub(
+  id: string,
+  input: {
+    repoName?: string;
+    description?: string;
+    privateRepo?: boolean;
+    org?: string;
+    token?: string;
+  }
+): Promise<{ status: RepoStatusDetail; htmlUrl: string }> {
+  const repo = await getRepoOrThrow(id);
+  const start = Date.now();
+  const token = input.token?.trim() || getEffectiveToken(id);
+  const ghRepo = await createGithubRepository({
+    repoName: input.repoName?.trim() || repo.name,
+    description: input.description,
+    privateRepo: input.privateRepo,
+    org: input.org,
+    token,
+  });
+
+  if (input.token?.trim()) {
+    sessionTokens.set(id, input.token.trim());
+  }
+
+  await ensureGitIdentity(repo.localPath);
+  const branch = assertSafeRef(repo.branch || 'main');
+
+  try {
+    await runGit(repo.localPath, ['remote', 'set-url', 'origin', ghRepo.cloneUrl]);
+  } catch {
+    await runGit(repo.localPath, ['remote', 'add', 'origin', ghRepo.cloneUrl]);
+  }
+
+  await runGit(repo.localPath, ['add', '-A']);
+  const { stdout: statusOut } = await runGit(repo.localPath, ['status', '--porcelain']);
+  if (statusOut.trim()) {
+    await runGit(repo.localPath, ['commit', '-m', 'chore: liaison et publication sur GitHub']);
+  }
+
+  await runGit(repo.localPath, ['push', '-u', 'origin', branch], token);
+
+  repo.remoteUrl = ghRepo.cloneUrl;
+  repo.githubOwnerRepo = ghRepo.fullName;
+  repo.isSandbox = false;
+  repo.lastSyncAt = new Date().toISOString();
+  await updateRepoRecord(repo);
+
+  addLog({
+    repoId: repo.id,
+    repoName: repo.name,
+    direction: 'server-to-github',
+    status: 'success',
+    summary: `Projet publié sur GitHub (${ghRepo.fullName})`,
+    details: `Dépôt distant créé et branche ${branch} synchronisée.`,
+    durationMs: Date.now() - start,
+  });
+
+  return { status: await getRepoStatus(id), htmlUrl: ghRepo.htmlUrl };
 }
 
 export async function removeRepo(id: string): Promise<void> {
@@ -1300,6 +1606,28 @@ export async function handleGithubWebhook(
   }
 
   return { matched: matchedRepos.length, synced };
+}
+
+export async function findReposByGithubFullName(repoFullName: string): Promise<ManagedRepo[]> {
+  const repos = await readRegistry();
+  return repos.filter(
+    (r) => r.githubOwnerRepo?.toLowerCase() === repoFullName.trim().toLowerCase()
+  );
+}
+
+export async function getRepoInternalContext(id: string): Promise<{
+  repo: ManagedRepo;
+  token?: string;
+}> {
+  const repo = await getRepoOrThrow(id);
+  return {
+    repo,
+    token: getEffectiveToken(id),
+  };
+}
+
+export function recordExternalSyncLog(entry: Omit<SyncLogEntry, 'id' | 'timestamp'>): SyncLogEntry {
+  return addLog(entry);
 }
 
 export function getSyncLogs(): SyncLogEntry[] {

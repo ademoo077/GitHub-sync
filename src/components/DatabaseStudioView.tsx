@@ -34,11 +34,11 @@ const FRAMEWORKS: ReadonlyArray<{
   label: string;
   stackHint: string;
 }> = [
-  { id: 'prisma', label: 'Prisma', stackHint: 'NestJS / Node.js' },
-  { id: 'typeorm', label: 'TypeORM', stackHint: 'NestJS / TypeScript' },
-  { id: 'alembic', label: 'Alembic', stackHint: 'Python / FastAPI' },
-  { id: 'artisan', label: 'Artisan', stackHint: 'Laravel / PHP' },
-  { id: 'flyway', label: 'Flyway', stackHint: 'Spring Boot / Java' },
+  { id: 'prisma', label: 'Prisma 6', stackHint: 'NestJS 11 / Node 22' },
+  { id: 'typeorm', label: 'TypeORM', stackHint: 'NestJS 11 / TypeScript 5.8' },
+  { id: 'alembic', label: 'Alembic', stackHint: 'FastAPI 0.115 / Python 3.13' },
+  { id: 'artisan', label: 'Artisan', stackHint: 'Laravel 12 / PHP 8.4' },
+  { id: 'flyway', label: 'Flyway', stackHint: 'Spring Boot 3.4 / Java 21' },
 ];
 
 export function DatabaseStudioView({

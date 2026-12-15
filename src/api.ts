@@ -16,6 +16,9 @@ import type {
   DockerImageInfo,
   DockerOverview,
   FirewallRule,
+  GithubActionRunInfo,
+  GithubConfigStatus,
+  GithubWorkflowFileInfo,
   HostedPlatform,
   InfraOverview,
   MigrationAction,
@@ -23,16 +26,20 @@ import type {
   MigrationHistoryRecord,
   MinioConfigView,
   MinioSyncLog,
+  NodeDiagnosticCommand,
+  NodeDiagnosticResult,
   NodeRole,
   ObservabilityMetricsResponse,
   OpenApiInspectResult,
   OperatorRole,
   PlatformDeploymentRecord,
   PostPullAction,
+  PreviewEnvironmentRecord,
   ProxyConfigTestResult,
   ProxyRouteItem,
   RepoFileEntry,
   RepoStatusDetail,
+  RepoWorkflowState,
   RuntimeHardeningReportItem,
   SecretScanResult,
   SecurityAuditSummary,
@@ -163,13 +170,37 @@ export const api = {
 
   listRepos: () => request<{ repos: RepoStatusDetail[] }>('/api/repos'),
 
+  getGithubStatus: () => request<GithubConfigStatus>('/api/repos/github-status'),
+
   addRepo: (payload: {
-    mode: 'github' | 'sandbox';
+    mode: 'github' | 'github-create' | 'sandbox';
     name?: string;
     remoteUrl?: string;
+    githubRepoName?: string;
+    description?: string;
+    privateRepo?: boolean;
+    org?: string;
     branch?: string;
     token?: string;
   }) => request<{ repo: RepoStatusDetail }>('/api/repos', { method: 'POST', body: JSON.stringify(payload) }),
+
+  linkRepoToGithub: (
+    id: string,
+    payload: {
+      repoName: string;
+      description?: string;
+      privateRepo?: boolean;
+      org?: string;
+      token?: string;
+    }
+  ) =>
+    request<{ status: RepoStatusDetail; htmlUrl: string }>(
+      `/api/repos/${encodeURIComponent(id)}/link-github`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   removeRepo: (id: string) => request<{ ok: boolean }>(`/api/repos/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -478,6 +509,14 @@ export const api = {
   // Multi-Platform PaaS Deploy, Blue/Green & Runtime Hardening
   listDeployTemplates: () => request<{ templates: DeployTemplateInfo[] }>('/api/deploy/templates'),
 
+  getNextDeployPort: (nodeId?: string, preferredPort = 3000) =>
+    request<{ nodeId: string; suggestedPort: number; greenPort: number; usedPorts: number[] }>(
+      `/api/deploy/next-port?${new URLSearchParams({
+        ...(nodeId ? { nodeId } : {}),
+        preferredPort: String(preferredPort),
+      }).toString()}`
+    ),
+
   listDeployments: () => request<{ deployments: PlatformDeploymentRecord[] }>('/api/deploy/deployments'),
 
   deployPlatform: (payload: {
@@ -486,8 +525,14 @@ export const api = {
     githubUrl?: string;
     branch?: string;
     token?: string;
+    createGithubRepo?: boolean;
+    githubRepoName?: string;
+    githubPrivate?: boolean;
+    githubOrg?: string;
+    installDependencies?: boolean;
     name: string;
     domain: string;
+    appPort?: number;
     environment?: VaultEnvironment;
     nodeId?: string;
     proxyEngine?: 'nginx' | 'traefik';
@@ -591,10 +636,96 @@ export const api = {
       method: 'POST',
     }),
 
+  regenerateServerNodeKey: (id: string) =>
+    request<{ node: ServerNode }>(`/api/nodes/${encodeURIComponent(id)}/regenerate-key`, {
+      method: 'POST',
+    }),
+
+  execNodeDiagnostic: (id: string, commandKey: NodeDiagnosticCommand) =>
+    request<{ result: NodeDiagnosticResult }>(`/api/nodes/${encodeURIComponent(id)}/exec-check`, {
+      method: 'POST',
+      body: JSON.stringify({ commandKey }),
+    }),
+
   removeServerNode: (id: string) =>
     request<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  // CI/CD Workflows, GitHub Actions & PR Preview Environments
+  getRepoWorkflow: (repoId: string) =>
+    request<RepoWorkflowState>(`/api/cicd/${encodeURIComponent(repoId)}/workflow`),
+
+  generateRepoWorkflow: (
+    repoId: string,
+    payload: {
+      templateId?: string;
+      domain?: string;
+      port?: number;
+      healthPath?: string;
+      branch?: string;
+      commitAndPush?: boolean;
+    }
+  ) =>
+    request<{
+      repoId: string;
+      filePath: string;
+      yaml: string;
+      pushed: boolean;
+      pushError?: string;
+    }>(`/api/cicd/${encodeURIComponent(repoId)}/workflow/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listGithubRuns: (repoId: string) =>
+    request<{
+      githubConnected: boolean;
+      ownerRepo: string | null;
+      workflows: GithubWorkflowFileInfo[];
+      runs: GithubActionRunInfo[];
+      error?: string;
+    }>(`/api/cicd/${encodeURIComponent(repoId)}/actions/runs`),
+
+  dispatchGithubWorkflow: (repoId: string, workflowFile = 'ci-cd.yml', ref?: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/cicd/${encodeURIComponent(repoId)}/actions/dispatch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ workflowFile, ref }),
+      }
+    ),
+
+  listPreviews: (repoId?: string) =>
+    request<{ previews: PreviewEnvironmentRecord[] }>(
+      `/api/cicd/previews${repoId ? `?repoId=${encodeURIComponent(repoId)}` : ''}`
+    ),
+
+  deployPreview: (payload: {
+    repoId: string;
+    prNumber: number;
+    branch?: string;
+    commitSha?: string;
+    nodeId?: string;
+    domainBase?: string;
+    proxyEngine?: 'nginx' | 'traefik';
+  }) =>
+    request<{ preview: PreviewEnvironmentRecord }>('/api/cicd/previews', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  probePreview: (id: string) =>
+    request<{ preview: PreviewEnvironmentRecord }>(
+      `/api/cicd/previews/${encodeURIComponent(id)}/probe`,
+      { method: 'POST' }
+    ),
+
+  destroyPreview: (id: string) =>
+    request<{ ok: boolean; removedId: string }>(
+      `/api/cicd/previews/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
 
   getMinioOverview: () =>
     request<{ config: MinioConfigView; syncLogs: MinioSyncLog[] }>('/api/storage/minio'),

@@ -684,6 +684,28 @@ export async function addProxyRoute(input: {
   return route;
 }
 
+export async function updateProxyRouteUpstream(
+  id: string,
+  newUpstream: string
+): Promise<ProxyRouteItem | null> {
+  const cleaned = id.trim();
+  const upstream = newUpstream.trim();
+  if (!cleaned || !/^(https?:\/\/)?[a-zA-Z0-9._-]+(:\d{1,5})?(\/.*)?$/.test(upstream)) {
+    return null;
+  }
+  const existing = await readJsonFile<ProxyRouteItem[]>(PROXY_ROUTES_FILE, []);
+  let updatedItem: ProxyRouteItem | null = null;
+  const next = existing.map((r) => {
+    if (r.id !== cleaned) return r;
+    updatedItem = { ...r, upstream };
+    return updatedItem;
+  });
+  if (updatedItem) {
+    await writeJsonFile(PROXY_ROUTES_FILE, next);
+  }
+  return updatedItem;
+}
+
 export async function removeProxyRoute(id: string): Promise<void> {
   const cleaned = id.trim();
   if (!cleaned) throw new Error('Identifiant de route requis.');

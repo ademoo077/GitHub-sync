@@ -421,27 +421,28 @@ export async function generatePlatformDocumentationPdf(): Promise<Buffer> {
       'Outils de mise en production rapide et sécurisée disponibles pour le Développeur Backend et le SecOps.'
     );
 
-    addSubHeading('3.1 Catalogue 1-Clic Multi-Stacks (8 modèles prêts à produire)');
+    addSubHeading('3.1 Catalogue 1-Clic Multi-Stacks, Scaffolding & Création Auto GitHub');
     addTable({
-      headers: ['Modèle (Stack)', 'Runtime / Framework', 'Ressources recommandées & Usage'],
-      colWidths: [145, 165, 201],
+      headers: ['Modèle (Stack)', 'Runtime / Framework (Dernières versions)', 'Scaffolding & Ressources'],
+      colWidths: [130, 185, 196],
       rows: [
-        ['NestJS / Node 20', 'TypeScript · Node 20 LTS · Prisma/TypeORM', '1 vCPU / 512 Mo · API REST & Microservices structurés'],
-        ['Python FastAPI', 'Python 3.12 · Uvicorn · Alembic', '1 vCPU / 512 Mo · API haute performance, Data & IA'],
-        ['Go Microservice', 'Go 1.23 · Image Distroless multi-stage', '0.5 vCPU / 256 Mo · Services critiques basse empreinte'],
-        ['Java Spring Boot', 'Java 21 LTS · Maven · Flyway', '2 vCPU / 1024 Mo · Applications d’entreprise & SI'],
-        ['Laravel PHP 8.3', 'PHP 8.3 FPM + Nginx · Artisan', '1 vCPU / 512 Mo · Portails web et APIs métiers PHP'],
-        ['Next.js App Router', 'Node 20 · SSR / Standalone', '1 vCPU / 512 Mo · Frontends SSR et BFF'],
-        ['PostgreSQL + Redis', 'PostgreSQL 16 + Redis 7 isolés', '1 vCPU / 768 Mo · Socle persistance et cache'],
-        ['WordPress Durci', 'PHP-FPM + MariaDB réseau interne', '1 vCPU / 512 Mo · Portails institutionnels sécurisés'],
+        ['NestJS 11 / Node 22', 'NestJS 11 · TypeScript 5.8 · Prisma 6 · Swagger', '1 vCPU / 512 Mo · src/, prisma/schema.prisma, package.json complet'],
+        ['Laravel 12 / PHP 8.4', 'Laravel 12 · PHP 8.4 FPM + Sanctum · Tailwind 4', '1 vCPU / 512 Mo · composer.json, artisan, routes/api.php, migrations'],
+        ['Next.js 15 / React 19', 'Next.js 15.3 Standalone · React 19.1 · Tailwind 4', '1 vCPU / 512 Mo · next.config.ts, src/app/api/health, TypeScript 5.8'],
+        ['FastAPI / Python 3.13', 'FastAPI 0.115 · Uvicorn 0.34 · SQLAlchemy 2 · Alembic', '1 vCPU / 512 Mo · app/main.py, requirements.txt, alembic.ini'],
+        ['Go 1.24 Microservice', 'Go 1.24 · slog · Image Distroless Debian 12', '0.5 vCPU / 256 Mo · go.mod, cmd/server/main.go graceful shutdown'],
+        ['Spring Boot 3.4', 'Java 21 LTS · Spring Boot 3.4.4 · Flyway · OpenAPI', '2 vCPU / 1024 Mo · pom.xml, Application.java, V1__init.sql'],
+        ['PostgreSQL 17 + Redis', 'PostgreSQL 17 Alpine + Redis 7.4 isolés', '1 vCPU / 768 Mo · init/01-schema.sql & réseau interne'],
+        ['WordPress 6.7 Durci', 'WordPress 6.7 / PHP 8.4 + MariaDB 11.4', '1 vCPU / 512 Mo · wp-hardening.php & réseau DB interne'],
       ],
     });
 
-    addSubHeading('3.2 Bascule Blue/Green, Coffre .env & Multi-Serveurs');
+    addSubHeading('3.2 Création Auto GitHub, Pipelines CI/CD, Previews PR & Déploiement SSH Réel');
     addBullets([
-      'Bascule Zero-Downtime Blue/Green : permet de déployer d’abord sur staging (slot Bleu), valider les tests de santé et le score de durcissement Compose (score /100), puis basculer le trafic vers production (slot Vert) ou revenir en arrière instantanément.',
-      'Coffre .env chiffré & Scanner Anti-Fuite : chiffre les variables d’environnement par dépôt et environnement (staging/production) via AES-256-GCM. Le scanner analyse les fichiers suivis avant push pour repérer clés privées, jetons ou mots de passe exposés.',
-      'Multi-Serveurs & MinIO S3 (SecOps) : enregistrement de nœuds Linux distants (clés SSH Ed25519 générées et stockées chiffrées, IP WireGuard optionnelle) et réplication des archives de sauvegarde vers un bucket S3/MinIO.',
+      'Création automatique de dépôt GitHub : lors du déploiement 1-Clic (ou via + Ajouter -> Créer sur GitHub), l’API GitHub crée le dépôt privé ou public, initialise le code complet du framework et pousse la branche main avec .github/workflows/ci-cd.yml.',
+      'Pipelines CI/CD & Environnements de Preview PR : génération automatique de workflows GitHub Actions adaptés à chaque stack (lint, tests unitaires, Buildx Docker, déploiement PR/production), suivi en direct des runs, déclenchement workflow_dispatch et environnements de prévisualisation PR isolés (pr-<N>.domaine) pilotés automatiquement par webhook pull_request (opened/synchronize/closed).',
+      'Déploiement SSH réel & Bascule Blue/Green : transfert sécurisé (tar + SFTP) vers les nœuds Linux enregistrés via clé Ed25519 OpenSSH chiffrée et vérification TOFU d’empreinte hôte, exécution réelle docker compose up -d --build sur les slots :port (blue) et :port+100 (green), vérification HTTP /health avec rollback automatique en cas d’échec, et réécriture + rechargement réel Nginx (/etc/nginx/conf.d/<slug>.conf) ou Traefik (/etc/traefik/dynamic/<slug>.yml).',
+      'Coffre .env chiffré (AES-256-GCM) & MinIO S3 : gestion isolée par environnement (staging/production), scanner anti-fuite pré-push et réplication S3/MinIO des sauvegardes.',
     ]);
 
     // =========================================================================
@@ -456,7 +457,7 @@ export async function generatePlatformDocumentationPdf(): Promise<Buffer> {
       'Détection multi-couches & Topologie SVG : interroge en priorité /var/run/docker.sock, sinon la CLI docker, sinon analyse les fichiers docker-compose.yml et interfaces hôtes pour tracer le graphe interactif Hôte -> Réseaux -> Conteneurs & Ports.',
       'Création et Édition de conteneurs : formulaire modal dédié pour créer ou modifier un conteneur (image, ports public->privé, variables d’environnement, limites vCPU et RAM Mo, réseaux attachés, redémarrage automatique après Git Sync).',
       'Studio Images & Buildx Multi-Arch : sélection de presets Dockerfile par stack, sélection des plateformes cibles (linux/amd64, linux/arm64, linux/arm/v7), génération de fichier docker-bake.hcl et lancement de build multi-plateformes.',
-      'Éditeur docker-compose.yml guidé : édition directe du fichier du dépôt avec insertion en 1 clic de blocs durcis (+ PostgreSQL 16, + Redis 7, + RabbitMQ, + Worker Queue).',
+      'Éditeur docker-compose.yml guidé : édition directe du fichier du dépôt avec insertion en 1 clic de blocs durcis (+ PostgreSQL 17, + Redis 7.4, + RabbitMQ 4.0, + Worker Queue Node 22).',
       'Sauvegardes DB & Volumes : création de snapshots manuels ou planifiés avec calcul d’empreinte SHA-256 et restauration contrôlée.',
     ]);
 
@@ -472,11 +473,11 @@ export async function generatePlatformDocumentationPdf(): Promise<Buffer> {
       headers: ['Framework', 'Stack associée', 'Commandes / Squelette généré'],
       colWidths: [95, 130, 286],
       rows: [
-        ['Prisma', 'NestJS / Node.js', 'prisma/schema.prisma + prisma/migrations/ · npx prisma migrate deploy / status / reset'],
-        ['TypeORM', 'NestJS / TypeScript', 'src/migrations/ · npx typeorm migration:run / show / revert'],
-        ['Alembic', 'Python / FastAPI', 'alembic.ini + alembic/versions/ · alembic upgrade head / current / downgrade -1'],
-        ['Artisan', 'Laravel / PHP', 'database/migrations/ · php artisan migrate --force / status / rollback / db:seed'],
-        ['Flyway', 'Java / Spring Boot', 'src/main/resources/db/migration/V1__init.sql · flyway migrate / info / undo'],
+        ['Prisma 6', 'NestJS 11 / Node 22', 'prisma/schema.prisma + prisma/migrations/ · npx prisma migrate deploy / status / reset'],
+        ['TypeORM', 'NestJS 11 / TypeScript 5.8', 'src/migrations/ · npx typeorm migration:run / show / revert'],
+        ['Alembic', 'FastAPI 0.115 / Python 3.13', 'alembic.ini + alembic/versions/ · alembic upgrade head / current / downgrade -1'],
+        ['Artisan', 'Laravel 12 / PHP 8.4', 'database/migrations/ · php artisan migrate --force / status / rollback / db:seed'],
+        ['Flyway', 'Spring Boot 3.4 / Java 21', 'src/main/resources/db/migration/V1__init.sql · flyway migrate / info / undo'],
       ],
     });
     addBullets([
@@ -516,7 +517,7 @@ export async function generatePlatformDocumentationPdf(): Promise<Buffer> {
     addBullets([
       'Synchronisation 2 Sens : Fetch distant, Pull (GitHub -> Serveur), Push (Serveur -> GitHub) et Synchroniser (cycle complet avec tag automatique backup/pre-sync-*).',
       'Résolution de conflits & Stratégies : choix entre rebase-autostash, merge ou ff-only ; résolution guidée par fichier (« Garder Serveur » ou « Garder GitHub ») et rollback vers tout tag de snapshot.',
-      '6 Workflows automatisés : branche tampon Pull Request, protection des chemins critiques (.env, secrets), webhooks GitHub vérifiés par HMAC-SHA256, hooks post-pull (npm install / build), surveillance de dérive périodique et redémarrage automatique des conteneurs liés.',
+      '6 Workflows automatisés & Webhooks PR : branche tampon Pull Request, protection des chemins critiques (.env, secrets), webhooks GitHub push & pull_request vérifiés par HMAC-SHA256 (déploiement et nettoyage automatique des Previews PR), hooks post-pull et redémarrage automatique des conteneurs liés.',
       'Éditeur serveur & Diff colorisé : modification directe des fichiers du dépôt sur le serveur et inspection ligne par ligne des différences avant Push.',
       'Journal d’audit consolidé : traçabilité complète des synchronisations avec filtres par sens, statut et recherche plein texte.',
     ]);
@@ -537,14 +538,15 @@ export async function generatePlatformDocumentationPdf(): Promise<Buffer> {
         ['Équipe RBAC', 'GET|POST /api/auth/users · PATCH|DELETE /api/auth/users/:id', 'SecOps Lead'],
         ['Plateformes & Audit', 'GET|POST|DELETE /api/platforms · POST /api/platforms/:id/probe · GET /api/security/audit · POST /api/security/remediate', 'SecOps Lead'],
         ['Infra & SLA', 'GET /api/infra/overview · GET /api/sla/dashboard · GET /api/sla/export.pdf|csv', 'SecOps Lead'],
-        ['Déploiement & Blue/Green', 'GET /api/deploy/templates|deployments|hardening · POST /api/deploy/stack · POST /api/deploy/deployments/:id/switch', 'SecOps & Dev'],
-        ['Coffre .env & Scan', 'GET|PUT|DELETE /api/vault/:repoId/:env · POST /api/vault/:repoId/scan', 'SecOps & Dev'],
-        ['Nœuds & MinIO S3', 'GET|POST|DELETE /api/nodes · POST /api/nodes/:id/test · GET|PUT /api/storage/minio · POST /api/storage/minio/test|sync', 'SecOps Lead'],
-        ['Docker & Buildx', 'GET /api/docker/overview|images|logs · PUT|DELETE /api/docker/containers · POST /api/docker/build · GET|PUT /api/docker/compose/:repoId', 'SecOps & Dev'],
-        ['Sauvegardes', 'GET /api/backups · POST /api/backups/run|restore · DELETE /api/backups/:id', 'SecOps & Dev'],
+        ['Déploiement & Blue/Green', 'GET /api/deploy/templates|deployments|hardening · POST /api/deploy/provision · POST /api/deploy/deployments/:id/blue-green|rollback', 'SecOps & Dev'],
+        ['CI/CD & Previews PR', 'GET|POST /api/cicd/:repoId/workflow(/generate) · GET|POST /api/cicd/:repoId/actions/runs|dispatch · GET|POST|DELETE /api/cicd/previews', 'SecOps & Dev'],
+        ['Coffre .env & Scan', 'GET|PUT|DELETE /api/vault/:repoId/:env · POST /api/vault/:repoId/scan-leaks', 'SecOps & Dev'],
+        ['Nœuds SSH & MinIO S3', 'GET|POST|DELETE /api/nodes · POST /api/nodes/:id/test|regenerate-key|exec-check · GET|PUT /api/storage/minio · POST .../test|sync', 'SecOps Lead'],
+        ['Docker & Buildx', 'GET /api/docker/overview|images|logs · POST /api/docker/containers · POST /api/docker/images/build · GET|PUT /api/docker/compose/:repoId', 'SecOps & Dev'],
+        ['Sauvegardes', 'GET /api/backups · POST /api/backups/targets/:id/run · POST /api/backups/records/:id/restore', 'SecOps & Dev'],
         ['DB & Migrations', 'GET /api/db-studio/:repoId · POST /api/db-studio/:repoId/migrations · PUT|DELETE|POST /api/db-studio/:repoId/seeds · POST /api/db-studio/console', 'SecOps & Dev'],
         ['Observabilité & API', 'GET /api/observability/metrics · POST /api/observability/containers/:id/exec · GET .../logs/stream · GET|POST /api/observability/openapi/:repoId · POST /api/observability/api-test', 'SecOps & Dev'],
-        ['Git Sync & Docs', 'GET|POST|DELETE /api/repos · POST /api/repos/:id/fetch|pull|push|sync|rollback · GET /api/logs · GET /api/docs/platform.pdf', 'SecOps & Dev'],
+        ['Git Sync & Webhooks', 'GET|POST|DELETE /api/repos · POST /api/repos/:id/link-github|fetch|pull|push|sync|rollback · POST /api/webhook/github · GET /api/docs/platform.pdf', 'SecOps & Dev'],
       ],
     });
 

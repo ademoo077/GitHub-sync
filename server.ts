@@ -8,16 +8,20 @@ import {
   addRepo,
   bidirectionalSync,
   fetchRepo,
+  findReposByGithubFullName,
+  getGithubConfigStatus,
   getRepoDiff,
   getRepoStatus,
   getSyncLogs,
   handleGithubWebhook,
   initializeWorkspaces,
+  linkRepoToGithub,
   listRepoFiles,
   listReposWithStatus,
   pullFromGithub,
   pushToGithub,
   readRepoFile,
+  recordExternalSyncLog,
   removeRepo,
   resolveConflict,
   rollbackToSnapshot,
@@ -97,6 +101,7 @@ import {
   listDeployTemplates,
   removeDeployment,
   rollbackBlueGreenDeploy,
+  suggestNextAppPort,
   triggerBlueGreenDeploy,
 } from './server/deployPlatformService.ts';
 import {
@@ -110,14 +115,28 @@ import {
 } from './server/envVaultService.ts';
 import {
   addServerNode,
+  execNodeDiagnostic,
   getMinioOverview,
   listServerNodes,
+  type NodeDiagnosticCommand,
+  regenerateServerNodeKey,
   removeServerNode,
   saveMinioConfig,
   syncBackupsToMinio,
   testMinioConnection,
   testServerNode,
 } from './server/nodesAndStorageService.ts';
+import {
+  deployPreviewEnvironment,
+  destroyPreviewEnvironment,
+  destroyPreviewsForClosedPr,
+  dispatchGithubWorkflow,
+  generateWorkflowForRepo,
+  getRepoWorkflowState,
+  listGithubWorkflowRuns,
+  listPreviewEnvironments,
+  probePreviewEnvironment,
+} from './server/cicdPreviewService.ts';
 import {
   deleteWorkspaceSeed,
   executeDbConsoleQuery,
@@ -330,6 +349,7 @@ async function startServer() {
       '/api/db-studio',
       '/api/observability',
       '/api/docs',
+      '/api/cicd',
     ],
     requireAuth
   );
@@ -352,6 +372,24 @@ async function startServer() {
       res.status(201).json({ repo });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’ajouter le dépôt' });
+    }
+  });
+
+  app.get('/api/repos/github-status', async (_req, res) => {
+    try {
+      const status = await getGithubConfigStatus();
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut GitHub' });
+    }
+  });
+
+  app.post('/api/repos/:id/link-github', async (req, res) => {
+    try {
+      const result = await linkRepoToGithub(req.params.id, req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Publication GitHub impossible' });
     }
   });
 
@@ -1081,6 +1119,17 @@ async function startServer() {
     res.json({ templates: listDeployTemplates() });
   });
 
+  app.get('/api/deploy/next-port', async (req, res) => {
+    try {
+      const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId : undefined;
+      const preferredPort = Number(req.query.preferredPort || 3000) || 3000;
+      const info = await suggestNextAppPort(nodeId, preferredPort);
+      res.json(info);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur calcul port libre' });
+    }
+  });
+
   app.get('/api/deploy/deployments', async (_req, res) => {
     try {
       const deployments = await listDeployments();
@@ -1257,12 +1306,135 @@ async function startServer() {
     }
   });
 
+  app.post('/api/nodes/:id/regenerate-key', requireSecOpsLead, async (req, res) => {
+    try {
+      const node = await regenerateServerNodeKey(req.params.id);
+      res.json({ node });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Rotation de clé impossible' });
+    }
+  });
+
+  app.post('/api/nodes/:id/exec-check', requireSecOpsLead, async (req, res) => {
+    try {
+      const commandKey = String(req.body?.commandKey || '') as NodeDiagnosticCommand;
+      if (
+        !['system-info', 'docker-ps', 'nginx-test', 'disk-space', 'listening-ports'].includes(
+          commandKey
+        )
+      ) {
+        res.status(400).json({ error: 'Commande de diagnostic non autorisée.' });
+        return;
+      }
+      const result = await execNodeDiagnostic(req.params.id, commandKey);
+      res.json({ result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Diagnostic SSH échoué' });
+    }
+  });
+
   app.delete('/api/nodes/:id', requireSecOpsLead, async (req, res) => {
     try {
       await removeServerNode(req.params.id);
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression impossible' });
+    }
+  });
+
+  // CI/CD Pipelines (.github/workflows/ci-cd.yml), GitHub Actions Runs & PR Previews
+  app.get('/api/cicd/previews', async (req, res) => {
+    try {
+      const repoId = typeof req.query.repoId === 'string' ? req.query.repoId : undefined;
+      const previews = await listPreviewEnvironments(repoId);
+      res.json({ previews });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement previews' });
+    }
+  });
+
+  app.post('/api/cicd/previews', async (req, res) => {
+    try {
+      const preview = await deployPreviewEnvironment({
+        repoId: String(req.body?.repoId || ''),
+        prNumber: Number(req.body?.prNumber || 0),
+        branch: typeof req.body?.branch === 'string' ? req.body.branch : undefined,
+        commitSha: typeof req.body?.commitSha === 'string' ? req.body.commitSha : undefined,
+        nodeId: typeof req.body?.nodeId === 'string' ? req.body.nodeId : undefined,
+        domainBase: typeof req.body?.domainBase === 'string' ? req.body.domainBase : undefined,
+        proxyEngine:
+          req.body?.proxyEngine === 'traefik' || req.body?.proxyEngine === 'nginx'
+            ? req.body.proxyEngine
+            : undefined,
+      });
+      res.status(201).json({ preview });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Déploiement preview échoué' });
+    }
+  });
+
+  app.post('/api/cicd/previews/:id/probe', async (req, res) => {
+    try {
+      const preview = await probePreviewEnvironment(req.params.id);
+      res.json({ preview });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Sonde preview impossible' });
+    }
+  });
+
+  app.delete('/api/cicd/previews/:id', async (req, res) => {
+    try {
+      const result = await destroyPreviewEnvironment(req.params.id);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Suppression preview impossible' });
+    }
+  });
+
+  app.get('/api/cicd/:repoId/workflow', async (req, res) => {
+    try {
+      const state = await getRepoWorkflowState(req.params.repoId);
+      res.json(state);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Lecture workflow impossible' });
+    }
+  });
+
+  app.post('/api/cicd/:repoId/workflow/generate', async (req, res) => {
+    try {
+      const result = await generateWorkflowForRepo({
+        repoId: req.params.repoId,
+        templateId: typeof req.body?.templateId === 'string' ? req.body.templateId : undefined,
+        domain: typeof req.body?.domain === 'string' ? req.body.domain : undefined,
+        port: req.body?.port ? Number(req.body.port) : undefined,
+        healthPath: typeof req.body?.healthPath === 'string' ? req.body.healthPath : undefined,
+        branch: typeof req.body?.branch === 'string' ? req.body.branch : undefined,
+        commitAndPush: Boolean(req.body?.commitAndPush),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Génération workflow échouée' });
+    }
+  });
+
+  app.get('/api/cicd/:repoId/actions/runs', async (req, res) => {
+    try {
+      const data = await listGithubWorkflowRuns(req.params.repoId);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Lecture GitHub Actions impossible' });
+    }
+  });
+
+  app.post('/api/cicd/:repoId/actions/dispatch', async (req, res) => {
+    try {
+      const workflowFile =
+        typeof req.body?.workflowFile === 'string' ? req.body.workflowFile : 'ci-cd.yml';
+      const ref = typeof req.body?.ref === 'string' ? req.body.ref : undefined;
+      const result = await dispatchGithubWorkflow(req.params.repoId, workflowFile, ref);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Déclenchement workflow échoué' });
     }
   });
 
@@ -1316,19 +1488,91 @@ async function startServer() {
       }
     }
 
+    const githubEvent = (req.header('x-github-event') || 'push').toLowerCase();
     const repoFullName = String(req.body?.repository?.full_name || '');
-    const branchRef = String(req.body?.ref || 'refs/heads/main');
     if (!repoFullName) {
       res.status(400).json({ error: 'Payload GitHub repository.full_name manquant.' });
       return;
     }
 
+    const webhookStartedAt = Date.now();
     try {
+      if (githubEvent === 'pull_request') {
+        const action = String(req.body?.action || '');
+        const prNumber = Number(req.body?.number || req.body?.pull_request?.number || 0);
+        const headRef = String(req.body?.pull_request?.head?.ref || '');
+        const headSha = String(req.body?.pull_request?.head?.sha || '');
+
+        if (!Number.isInteger(prNumber) || prNumber < 1) {
+          res.status(400).json({ error: 'Numéro Pull Request invalide dans payload GitHub.' });
+          return;
+        }
+
+        const matchedRepos = await findReposByGithubFullName(repoFullName);
+        if (matchedRepos.length === 0) {
+          res.json({ ok: true, event: 'pull_request', action, matched: 0, message: `Aucun dépôt suivi pour ${repoFullName}` });
+          return;
+        }
+
+        if (action === 'closed') {
+          let removedTotal = 0;
+          for (const repo of matchedRepos) {
+            const removed = await destroyPreviewsForClosedPr(repo.id, prNumber);
+            removedTotal += removed;
+            await recordExternalSyncLog({
+              repoId: repo.id,
+              repoName: repo.name,
+              direction: 'webhook',
+              status: 'success',
+              summary: `Webhook PR #${prNumber} fermée — nettoyage preview`,
+              details: `${removed} environnement(s) de preview détruit(s) pour PR #${prNumber}.`,
+              durationMs: Date.now() - webhookStartedAt,
+            });
+          }
+          res.json({ ok: true, event: 'pull_request', action, prNumber, removedPreviews: removedTotal });
+          return;
+        }
+
+        if (['opened', 'synchronize', 'reopened'].includes(action)) {
+          const deployed = [];
+          for (const repo of matchedRepos) {
+            const t0 = Date.now();
+            const preview = await deployPreviewEnvironment({
+              repoId: repo.id,
+              prNumber,
+              branch: headRef || undefined,
+              commitSha: headSha || undefined,
+            });
+            deployed.push({ id: preview.id, previewUrl: preview.previewUrl, status: preview.status });
+            await recordExternalSyncLog({
+              repoId: repo.id,
+              repoName: repo.name,
+              direction: 'webhook',
+              status: preview.status === 'failed' ? 'error' : 'success',
+              summary: `Webhook PR #${prNumber} (${action}) → ${preview.previewDomain}`,
+              details: `Branche ${preview.branch} déployée en mode ${preview.executionMode} (${preview.status}).`,
+              commitHash: headSha.slice(0, 7) || undefined,
+              durationMs: Date.now() - t0,
+            });
+          }
+          res.json({ ok: true, event: 'pull_request', action, prNumber, previews: deployed });
+          return;
+        }
+
+        res.json({ ok: true, event: 'pull_request', action, prNumber, message: 'Action PR ignorée.' });
+        return;
+      }
+
+      const branchRef = String(req.body?.ref || 'refs/heads/main');
       const result = await handleGithubWebhook(repoFullName, branchRef);
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur webhook' });
     }
+  });
+
+  app.use('/api/{*splat}', (_req, res) => {
+    res.status(404).json({ error: 'Route API introuvable.' });
   });
 
   if (process.env.NODE_ENV === 'production') {
