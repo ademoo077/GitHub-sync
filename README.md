@@ -43,6 +43,7 @@
 - 🔄 **Gestionnaire de synchronisation Git bidirectionnelle** entre votre serveur déployé et GitHub, avec filet de sécurité par snapshots.
 - 🐳 **Contrôle Docker & Topologie réseau connectée** auto-détectée (Socket Engine, CLI ou fallback `docker-compose.yml`).
 - 🛡️ **Audit de durcissement automatisé** avec remédiation en un clic sur les dépôts et services Compose.
+- 📘 **Documentation Développeur Backend :** consultez [`GUIDE_DEVELOPPEUR_BACKEND.md`](./GUIDE_DEVELOPPEUR_BACKEND.md) (et l'onglet intégré *Guide & Vérification*) pour le parcours pas-à-pas et les tests de validation.
 
 ---
 

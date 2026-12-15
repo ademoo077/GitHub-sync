@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
+  BookOpen,
   ChevronRight,
   Container,
   Cpu,
   Database,
   FileCode2,
+  FileDown,
   Flame,
   FolderGit2,
   GitBranch,
@@ -27,6 +29,7 @@ import { api, setAuthToken, setUnauthorizedHandler } from './api';
 import { AddRepoModal } from './components/AddRepoModal';
 import { BackupsView } from './components/BackupsView';
 import { BackendObservabilityView } from './components/BackendObservabilityView';
+import type { GuideNavigateTarget } from './components/BackendGuideView';
 import { DatabaseStudioView } from './components/DatabaseStudioView';
 import { DeployStudioView, type DeploySubView } from './components/DeployStudioView';
 import { DockerNetworkView } from './components/DockerNetworkView';
@@ -426,6 +429,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setActiveTab('deploy');
+                setDeploySubView('guide');
+              }}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'deploy' && deploySubView === 'guide'
+                  ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Guide &amp; Vérification Dev</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setActiveTab('docker');
                 setDockerSubView('backups');
               }}
@@ -491,6 +509,20 @@ export default function App() {
               {darkMode ? 'Clair' : 'Sombre'}
             </button>
           </div>
+          <button
+            type="button"
+            disabled={busyAction === 'pdf-docs'}
+            onClick={() =>
+              runAction('pdf-docs', async () => {
+                await api.downloadPlatformDocsPdf();
+                return 'Documentation complète de la plateforme (PDF) téléchargée.';
+              })
+            }
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>{busyAction === 'pdf-docs' ? 'Génération PDF...' : 'Documentation PDF'}</span>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -752,6 +784,11 @@ export default function App() {
               activeRepoId={selectedId}
               subView={deploySubView}
               onChangeSubView={setDeploySubView}
+              onNavigate={(target: GuideNavigateTarget) => {
+                setActiveTab(target.tab);
+                if (target.deploySubView) setDeploySubView(target.deploySubView);
+                if (target.dockerSubView) setDockerSubView(target.dockerSubView);
+              }}
               onRefreshRepos={refreshAll}
               onNotify={notify}
             />

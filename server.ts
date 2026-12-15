@@ -136,6 +136,7 @@ import {
   scaffoldOpenApiSpec,
   startContainerLogStream,
 } from './server/observabilityService.ts';
+import { generatePlatformDocumentationPdf } from './server/platformDocPdfService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -328,6 +329,7 @@ async function startServer() {
       '/api/storage',
       '/api/db-studio',
       '/api/observability',
+      '/api/docs',
     ],
     requireAuth
   );
@@ -799,6 +801,22 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Requête API échouée' });
+    }
+  });
+
+  app.get('/api/docs/platform.pdf', async (_req, res) => {
+    try {
+      const pdfBuf = await generatePlatformDocumentationPdf();
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="Documentation-Complete-SecOps-GitSync.pdf"'
+      );
+      res.send(pdfBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Génération de la documentation PDF impossible',
+      });
     }
   });
 

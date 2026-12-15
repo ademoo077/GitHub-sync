@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  BookOpen,
   Check,
   CheckCircle2,
   CloudUpload,
@@ -39,7 +40,9 @@ import type {
   VaultEnvironment,
 } from '../types';
 
-export type DeploySubView = 'catalog' | 'bluegreen' | 'vault' | 'nodes';
+import { BackendGuideView, type GuideNavigateTarget } from './BackendGuideView';
+
+export type DeploySubView = 'catalog' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
 
 interface DeployStudioViewProps {
   userRole: OperatorRole;
@@ -47,6 +50,7 @@ interface DeployStudioViewProps {
   activeRepoId: string;
   subView: DeploySubView;
   onChangeSubView: (v: DeploySubView) => void;
+  onNavigate?: (target: GuideNavigateTarget) => void;
   onRefreshRepos: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -63,6 +67,7 @@ export function DeployStudioView({
   activeRepoId,
   subView,
   onChangeSubView,
+  onNavigate,
   onRefreshRepos,
   onNotify,
 }: DeployStudioViewProps) {
@@ -500,6 +505,7 @@ export function DeployStudioView({
     ...(isSecOpsLead
       ? [{ key: 'nodes' as const, label: 'Multi-Serveurs & MinIO S3', icon: Server }]
       : []),
+    { key: 'guide', label: 'Guide & Vérification', icon: BookOpen },
   ];
 
   const hardenedCount = hardeningItems.filter((i) => i.score === 100).length;
@@ -1397,6 +1403,19 @@ export function DeployStudioView({
             )}
           </section>
         </div>
+      ) : effectiveSubView === 'guide' ? (
+        <BackendGuideView
+          repos={repos}
+          activeRepoId={activeRepoId}
+          onNavigate={(target) => {
+            if (onNavigate) {
+              onNavigate(target);
+            } else if (target.deploySubView) {
+              onChangeSubView(target.deploySubView);
+            }
+          }}
+          onNotify={onNotify}
+        />
       ) : (
         <div className="space-y-6">
           {/* Multi-Server Linux Nodes (SSH Ed25519) */}

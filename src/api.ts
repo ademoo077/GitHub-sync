@@ -769,5 +769,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  downloadPlatformDocsPdf: () =>
+    downloadWithAuth('/api/docs/platform.pdf', 'Documentation-Complete-SecOps-GitSync.pdf'),
 };
 
