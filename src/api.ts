@@ -10,6 +10,8 @@ import type {
   ContainerUpsertInput,
   DbConsoleEngine,
   DbConsoleResult,
+  DeleteProjectOptions,
+  DeleteProjectResult,
   DeployTemplateInfo,
   DockerActionLog,
   DockerBuildResult,
@@ -18,6 +20,7 @@ import type {
   FirewallRule,
   GithubActionRunInfo,
   GithubConfigStatus,
+  GithubVerifyResult,
   GithubWorkflowFileInfo,
   HostedPlatform,
   InfraOverview,
@@ -35,12 +38,19 @@ import type {
   PlatformDeploymentRecord,
   PostPullAction,
   PreviewEnvironmentRecord,
+  ProvisioningPipelineRun,
   ProxyConfigTestResult,
   ProxyRouteItem,
   RepoFileEntry,
   RepoStatusDetail,
   RepoWorkflowState,
   RuntimeHardeningReportItem,
+  SecopsOverviewResponse,
+  SecopsProjectRequest,
+  SecopsSecurityPolicy,
+  SecopsWaiverRecord,
+  SecopsWaiverRule,
+  SecopsWorkflowState,
   SecretScanResult,
   SecurityAuditSummary,
   SeedFileEntry,
@@ -172,6 +182,35 @@ export const api = {
 
   getGithubStatus: () => request<GithubConfigStatus>('/api/repos/github-status'),
 
+  verifyGithubConnection: (payload: { token?: string; org?: string }) =>
+    request<GithubVerifyResult>('/api/repos/github-verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveGithubAppConfig: (payload: {
+    appId: string;
+    installationId: string;
+    privateKeyPem: string;
+    webhookSecret?: string;
+  }) =>
+    request<GithubVerifyResult>('/api/repos/github-app', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteGithubAppConfig: () =>
+    request<{ ok: boolean }>('/api/repos/github-app', { method: 'DELETE' }),
+
+  saveGlobalGithubPat: (token: string) =>
+    request<GithubVerifyResult>('/api/repos/github-pat', {
+      method: 'PUT',
+      body: JSON.stringify({ token }),
+    }),
+
+  deleteGlobalGithubPat: () =>
+    request<{ ok: boolean }>('/api/repos/github-pat', { method: 'DELETE' }),
+
   addRepo: (payload: {
     mode: 'github' | 'github-create' | 'sandbox';
     name?: string;
@@ -202,7 +241,11 @@ export const api = {
       }
     ),
 
-  removeRepo: (id: string) => request<{ ok: boolean }>(`/api/repos/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  removeRepo: (id: string, options?: DeleteProjectOptions) =>
+    request<DeleteProjectResult>(`/api/repos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(options || {}),
+    }),
 
   getStatus: (id: string) => request<RepoStatusDetail>(`/api/repos/${encodeURIComponent(id)}/status`),
 
@@ -563,9 +606,10 @@ export const api = {
       { method: 'POST' }
     ),
 
-  removeDeployment: (id: string) =>
-    request<{ ok: boolean }>(`/api/deploy/deployments/${encodeURIComponent(id)}`, {
+  removeDeployment: (id: string, options?: DeleteProjectOptions) =>
+    request<DeleteProjectResult>(`/api/deploy/deployments/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      body: JSON.stringify(options || {}),
     }),
 
   inspectRuntimeHardening: () =>
@@ -903,5 +947,149 @@ export const api = {
 
   downloadPlatformDocsPdf: () =>
     downloadWithAuth('/api/docs/platform.pdf', 'Documentation-Complete-SecOps-GitSync.pdf'),
+
+  // Phase 3: Resumable E2E Provisioning Pipelines
+  listPipelines: () => request<{ pipelines: ProvisioningPipelineRun[] }>('/api/deploy/pipelines'),
+
+  getPipeline: (id: string) =>
+    request<{ pipeline: ProvisioningPipelineRun }>(`/api/deploy/pipelines/${encodeURIComponent(id)}`),
+
+  startPipeline: (payload: {
+    name: string;
+    domain: string;
+    templateId?: string;
+    environment?: 'production' | 'staging';
+    nodeId?: string;
+    proxyEngine?: 'nginx' | 'traefik';
+    appPort?: number;
+    cpuLimit?: string;
+    memoryLimitMb?: number;
+    hardenRuntime?: boolean;
+    installDependencies?: boolean;
+    githubRepoName?: string;
+    githubPrivate?: boolean;
+    githubOrg?: string;
+    branch?: string;
+    githubToken?: string;
+    webhookBaseUrl?: string;
+    secopsRequestId?: string;
+  }) =>
+    request<{ pipeline: ProvisioningPipelineRun }>('/api/deploy/pipelines', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resumePipeline: (
+    id: string,
+    payload?: {
+      githubToken?: string;
+      webhookBaseUrl?: string;
+      githubRepoName?: string;
+      githubOrg?: string;
+    }
+  ) =>
+    request<{ pipeline: ProvisioningPipelineRun }>(
+      `/api/deploy/pipelines/${encodeURIComponent(id)}/resume`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  cleanupPipeline: (
+    id: string,
+    payload: {
+      confirm: boolean;
+      deleteLocalWorkspace?: boolean;
+      deleteGithubRemote?: boolean;
+      githubToken?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      pipelineId: string;
+      deletedLocalWorkspace: boolean;
+      deletedGithubRepo: boolean;
+      githubWarning?: string;
+    }>(`/api/deploy/pipelines/${encodeURIComponent(id)}/cleanup`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Phase 4: SecOps Governance, Security Gate, Waivers & Audit
+  getSecopsOverview: () => request<SecopsOverviewResponse>('/api/secops/overview'),
+
+  createSecopsRequest: (payload: {
+    projectName: string;
+    domain: string;
+    templateId: string;
+    justification?: string;
+    repoId?: string;
+    pipelineId?: string;
+  }) =>
+    request<{ request: SecopsProjectRequest }>('/api/secops/requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  transitionSecopsRequest: (
+    id: string,
+    payload: {
+      targetState: SecopsWorkflowState;
+      note?: string;
+      rejectionReason?: string;
+      repoId?: string;
+      prNumber?: number;
+      pipelineId?: string;
+    }
+  ) =>
+    request<{ request: SecopsProjectRequest }>(
+      `/api/secops/requests/${encodeURIComponent(id)}/transition`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  recordSecopsScan: (payload: {
+    requestId?: string;
+    repoId: string;
+    source: string;
+    criticalCount: number;
+    highCount: number;
+    secretLeaks: number;
+    codeqlPassed: boolean;
+    sbomGenerated: boolean;
+  }) =>
+    request<{ request: SecopsProjectRequest | null }>(
+      '/api/secops/scans',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateSecopsPolicy: (payload: Partial<SecopsSecurityPolicy>) =>
+    request<{ policy: SecopsSecurityPolicy }>('/api/secops/policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  createSecopsWaiver: (payload: {
+    repoId: string;
+    rule: SecopsWaiverRule;
+    reason: string;
+    expiresAt: string;
+  }) =>
+    request<{ waiver: SecopsWaiverRecord }>('/api/secops/waivers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokeSecopsWaiver: (id: string) =>
+    request<{ waiver: SecopsWaiverRecord }>(`/api/secops/waivers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };
+
 

@@ -11,8 +11,14 @@ import {
   type SlaProbeSample,
 } from './securityService.ts';
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const SLA_HISTORY_FILE = path.join(WORKSPACES_ROOT, 'sla-history.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getSlaHistoryFile(): string {
+  return path.join(getWorkspacesRoot(), 'sla-history.json');
+}
 const CREST_IMAGE_PATH = path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'image_3c51aca1.png');
 
 export type SlaPeriod = '24h' | '7d' | '30d';
@@ -72,7 +78,7 @@ let slaTimer: NodeJS.Timeout | null = null;
 
 async function readSlaSamples(): Promise<SlaProbeSample[]> {
   try {
-    const raw = await fs.readFile(SLA_HISTORY_FILE, 'utf-8');
+    const raw = await fs.readFile(getSlaHistoryFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as SlaProbeSample[]) : [];
   } catch {

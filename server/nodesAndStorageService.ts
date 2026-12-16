@@ -12,12 +12,26 @@ import { decryptSecretText, encryptSecretText } from './envVaultService.ts';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const BACKUPS_ARCHIVES_DIR = path.join(WORKSPACES_ROOT, '_backups', 'archives');
-const NODES_FILE = path.join(INFRA_DIR, 'server-nodes.json');
-const MINIO_FILE = path.join(INFRA_DIR, 'minio-storage.json');
-const S3_SYNC_LOG_FILE = path.join(INFRA_DIR, 'minio-sync-logs.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+function getBackupsArchivesDir(): string {
+  return path.join(getWorkspacesRoot(), '_backups', 'archives');
+}
+function getNodesFile(): string {
+  return path.join(getInfraDir(), 'server-nodes.json');
+}
+function getMinioFile(): string {
+  return path.join(getInfraDir(), 'minio-storage.json');
+}
+function getS3SyncLogFile(): string {
+  return path.join(getInfraDir(), 'minio-sync-logs.json');
+}
 const SAFE_NODE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_REMOTE_APP_DIR_REGEX = /^\/(?:opt|srv)\/secops-apps\/[a-zA-Z0-9._-]+$/;
 
@@ -90,7 +104,7 @@ interface StoredMinioConfig {
 }
 
 async function ensureInfraDir(): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
+  await fs.mkdir(getInfraDir(), { recursive: true });
 }
 
 async function readJson<T>(filePath: string, fallback: T): Promise<T> {
@@ -197,7 +211,7 @@ async function detectLocalCapabilities(): Promise<NodeCapabilities> {
 }
 
 async function ensureLocalNodeSeeded(): Promise<ServerNode[]> {
-  const existing = await readJson<ServerNode[]>(NODES_FILE, []);
+  const existing = await readJson<ServerNode[]>(getNodesFile(), []);
   if (existing.length > 0) {
     let changed = false;
     for (const n of existing) {
@@ -211,7 +225,7 @@ async function ensureLocalNodeSeeded(): Promise<ServerNode[]> {
       }
     }
     if (changed) {
-      await writeJson(NODES_FILE, existing);
+      await writeJson(getNodesFile(), existing);
     }
     return existing;
   }
@@ -233,7 +247,7 @@ async function ensureLocalNodeSeeded(): Promise<ServerNode[]> {
     lastCheckedAt: new Date().toISOString(),
     createdAt: new Date().toISOString(),
   };
-  await writeJson(NODES_FILE, [localNode]);
+  await writeJson(getNodesFile(), [localNode]);
   return [localNode];
 }
 
@@ -269,7 +283,7 @@ export async function addServerNode(input: {
   const kp = generateEd25519Keypair(`secops-${id}@wilaya-alger`);
 
   // Encrypt private key in vault store
-  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysFile = path.join(getInfraDir(), 'node-keys.json');
   const keysMap = await readJson<Record<string, unknown>>(keysFile, {});
   keysMap[id] = await encryptSecretText(kp.privateKeyPem);
   await writeJson(keysFile, keysMap);
@@ -293,7 +307,7 @@ export async function addServerNode(input: {
   };
 
   const nodes = await ensureLocalNodeSeeded();
-  await writeJson(NODES_FILE, [...nodes, node]);
+  await writeJson(getNodesFile(), [...nodes, node]);
   return node;
 }
 
@@ -306,7 +320,7 @@ export async function regenerateServerNodeKey(id: string): Promise<ServerNode> {
   if (!node) throw new Error('Nœud introuvable.');
 
   const kp = generateEd25519Keypair(`secops-${id}@wilaya-alger`);
-  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysFile = path.join(getInfraDir(), 'node-keys.json');
   const keysMap = await readJson<Record<string, unknown>>(keysFile, {});
   keysMap[id] = await encryptSecretText(kp.privateKeyPem);
   await writeJson(keysFile, keysMap);
@@ -315,7 +329,7 @@ export async function regenerateServerNodeKey(id: string): Promise<ServerNode> {
   node.publicKeyText = kp.publicKeyText;
   node.status = 'untested';
   node.lastBanner = 'Nouvelle clé Ed25519 générée — autorisez-la dans ~/.ssh/authorized_keys';
-  await writeJson(NODES_FILE, nodes);
+  await writeJson(getNodesFile(), nodes);
   return node;
 }
 
@@ -325,10 +339,10 @@ export async function removeServerNode(id: string): Promise<void> {
   }
   const nodes = await ensureLocalNodeSeeded();
   await writeJson(
-    NODES_FILE,
+    getNodesFile(),
     nodes.filter((n) => n.id !== id)
   );
-  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysFile = path.join(getInfraDir(), 'node-keys.json');
   const keysMap = await readJson<Record<string, unknown>>(keysFile, {});
   if (id in keysMap) {
     delete keysMap[id];
@@ -394,7 +408,7 @@ async function getDecryptedNodeCredentials(nodeId: string): Promise<{
   if (node.authMethod !== 'ed25519-key') {
     throw new Error('Ce nœud n’utilise pas l’authentification SSH distante.');
   }
-  const keysFile = path.join(INFRA_DIR, 'node-keys.json');
+  const keysFile = path.join(getInfraDir(), 'node-keys.json');
   const keysMap = await readJson<Record<string, { iv: string; tag: string; ciphertext: string }>>(keysFile, {});
   const encrypted = keysMap[nodeId];
   if (!encrypted) {
@@ -499,7 +513,7 @@ async function withSshSession<T>(
       const target = nodes.find((n) => n.id === nodeId);
       if (target) {
         target.knownHostFingerprint = capturedFingerprint;
-        await writeJson(NODES_FILE, nodes);
+        await writeJson(getNodesFile(), nodes);
       }
     }
 
@@ -660,7 +674,7 @@ export async function testServerNode(id: string): Promise<ServerNode> {
     node.capabilities = caps;
     node.lastBanner = `Hôte local ${caps.osInfo}`;
     node.lastCheckedAt = new Date().toISOString();
-    await writeJson(NODES_FILE, nodes);
+    await writeJson(getNodesFile(), nodes);
     return node;
   }
 
@@ -681,7 +695,7 @@ export async function testServerNode(id: string): Promise<ServerNode> {
       checkedAt: new Date().toISOString(),
     };
     node.lastCheckedAt = new Date().toISOString();
-    await writeJson(NODES_FILE, nodes);
+    await writeJson(getNodesFile(), nodes);
     return node;
   }
 
@@ -720,7 +734,7 @@ export async function testServerNode(id: string): Promise<ServerNode> {
     node.capabilities = caps;
     node.lastBanner = `${tcpRes.banner} · Auth Ed25519 OK (${caps.osInfo})`;
     node.lastCheckedAt = new Date().toISOString();
-    await writeJson(NODES_FILE, nodes);
+    await writeJson(getNodesFile(), nodes);
     return node;
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'Authentification Ed25519 refusée';
@@ -738,7 +752,7 @@ export async function testServerNode(id: string): Promise<ServerNode> {
     };
     node.lastBanner = `${tcpRes.banner} · Auth SSH en attente (${reason.slice(0, 90)})`;
     node.lastCheckedAt = new Date().toISOString();
-    await writeJson(NODES_FILE, nodes);
+    await writeJson(getNodesFile(), nodes);
     return node;
   }
 }
@@ -867,8 +881,8 @@ export async function getMinioOverview(): Promise<{
   config: MinioConfigView;
   syncLogs: MinioSyncLog[];
 }> {
-  const stored = await readJson<StoredMinioConfig | null>(MINIO_FILE, null);
-  const logs = await readJson<MinioSyncLog[]>(S3_SYNC_LOG_FILE, []);
+  const stored = await readJson<StoredMinioConfig | null>(getMinioFile(), null);
+  const logs = await readJson<MinioSyncLog[]>(getS3SyncLogFile(), []);
   if (!stored) {
     return {
       config: {
@@ -919,7 +933,7 @@ export async function saveMinioConfig(input: {
   const accessKey = input.accessKey.trim();
   if (!accessKey) throw new Error('Access Key MinIO requise.');
 
-  const prev = await readJson<StoredMinioConfig | null>(MINIO_FILE, null);
+  const prev = await readJson<StoredMinioConfig | null>(getMinioFile(), null);
   let encryptedSecretKey = prev?.encryptedSecretKey;
   if (input.secretKey && input.secretKey.trim().length > 0) {
     encryptedSecretKey = await encryptSecretText(input.secretKey.trim());
@@ -939,7 +953,7 @@ export async function saveMinioConfig(input: {
     lastTestOk: prev?.lastTestOk ?? null,
     lastTestMessage: prev?.lastTestMessage || null,
   };
-  await writeJson(MINIO_FILE, next);
+  await writeJson(getMinioFile(), next);
   const ov = await getMinioOverview();
   return ov.config;
 }
@@ -1022,7 +1036,7 @@ function buildAwsSigV4Headers(opts: {
 }
 
 export async function testMinioConnection(): Promise<MinioConfigView> {
-  const stored = await readJson<StoredMinioConfig | null>(MINIO_FILE, null);
+  const stored = await readJson<StoredMinioConfig | null>(getMinioFile(), null);
   if (!stored || !stored.encryptedSecretKey) {
     throw new Error('Configurez d’abord l’endpoint, le bucket et les clés MinIO.');
   }
@@ -1055,7 +1069,7 @@ export async function testMinioConnection(): Promise<MinioConfigView> {
       err instanceof Error ? err.message : 'Endpoint MinIO injoignable depuis ce serveur.';
   }
 
-  await writeJson(MINIO_FILE, stored);
+  await writeJson(getMinioFile(), stored);
   const ov = await getMinioOverview();
   return ov.config;
 }
@@ -1065,14 +1079,14 @@ export async function syncBackupsToMinio(): Promise<{
   failedCount: number;
   logs: MinioSyncLog[];
 }> {
-  const stored = await readJson<StoredMinioConfig | null>(MINIO_FILE, null);
+  const stored = await readJson<StoredMinioConfig | null>(getMinioFile(), null);
   if (!stored || !stored.encryptedSecretKey) {
     throw new Error('Stockage MinIO non configuré.');
   }
   const secretKey = await decryptSecretText(stored.encryptedSecretKey);
   const backups = await getBackupsOverview();
   const successRecords = backups.records.filter((r) => r.status === 'success' && r.fileName);
-  const prevLogs = await readJson<MinioSyncLog[]>(S3_SYNC_LOG_FILE, []);
+  const prevLogs = await readJson<MinioSyncLog[]>(getS3SyncLogFile(), []);
   const alreadySynced = new Set(prevLogs.filter((l) => l.status === 'success').map((l) => l.fileName));
 
   const newLogs: MinioSyncLog[] = [];
@@ -1081,8 +1095,9 @@ export async function syncBackupsToMinio(): Promise<{
 
   for (const rec of successRecords.slice(0, 10)) {
     if (alreadySynced.has(rec.fileName)) continue;
-    const filePath = path.resolve(BACKUPS_ARCHIVES_DIR, rec.fileName);
-    if (!filePath.startsWith(BACKUPS_ARCHIVES_DIR + path.sep)) continue;
+    const archivesDir = getBackupsArchivesDir();
+    const filePath = path.resolve(archivesDir, rec.fileName);
+    if (!filePath.startsWith(archivesDir + path.sep)) continue;
 
     const objectKey = `backups/${rec.targetType}/${rec.fileName}`;
     try {
@@ -1132,7 +1147,7 @@ export async function syncBackupsToMinio(): Promise<{
   }
 
   const merged = [...newLogs, ...prevLogs].slice(0, 60);
-  await writeJson(S3_SYNC_LOG_FILE, merged);
+  await writeJson(getS3SyncLogFile(), merged);
   return { syncedCount, failedCount, logs: merged };
 }
 

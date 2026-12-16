@@ -3,9 +3,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { load as loadYaml } from 'js-yaml';
 import { materializeRuntimeEnvFile } from './envVaultService.ts';
 import {
   assertSafeRef,
+  buildGitAuthEnv,
   commitAndPushWorkspace,
   getRepoInternalContext,
   readRepoFile,
@@ -23,15 +25,50 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const PREVIEWS_DIR = path.join(WORKSPACES_ROOT, '_previews');
-const PREVIEWS_FILE = path.join(INFRA_DIR, 'previews.json');
-const DEPLOYMENTS_FILE = path.join(INFRA_DIR, 'deployments.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+
+function getPreviewsDir(): string {
+  return path.join(getWorkspacesRoot(), '_previews');
+}
+
+function getPreviewsFile(): string {
+  return path.join(getInfraDir(), 'previews.json');
+}
+
+function getDeploymentsFile(): string {
+  return path.join(getInfraDir(), 'deployments.json');
+}
+
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,48}$/;
 const SAFE_DOMAIN_REGEX = /^[a-z0-9.-]+\.[a-z]{2,}$/;
 const SAFE_HEALTH_PATH_REGEX = /^\/[a-zA-Z0-9._/?=&-]*$/;
+
+export const PINNED_GITHUB_ACTIONS = {
+  checkout: 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2',
+  setupNode: 'actions/setup-node@1d0ff469b7ec7b3cb9d3673f40c8f67e50f5efd2 # v4.2.0',
+  setupPython: 'actions/setup-python@42375524e23c412d23fb67b93db5f4efb3fd3e39 # v5.3.0',
+  setupGo: 'actions/setup-go@f111f3307d8850f501cc00bb046ebff3f19e927d # v5.3.0',
+  setupJava: 'actions/setup-java@99b8673ff64fbf99d8d325f52d9a5bdedb8483e9 # v4.2.1',
+  setupPhp: 'shivammathur/setup-php@6d72471db8acc0826fc1972a5a542ea451e0f09b # v2.32.0',
+  uploadArtifact: 'actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3',
+  dockerSetupQemu: 'docker/setup-qemu-action@68827325e0b33c7199eb31dd4e31fbe9023e06e3 # v3.0.0',
+  dockerSetupBuildx: 'docker/setup-buildx-action@b5ca514318bd6ebc0fb2ef15d326e8dbbf63f05b # v3.9.0',
+  dockerLogin: 'docker/login-action@9780b0c442fcf111f7e967015a306c3d11ce8380 # v3.3.0',
+  dockerBuildPush: 'docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6',
+  codeqlInit: 'github/codeql-action/init@66247203dcf72efb68872b786199cb9c02626e25 # v3.28.9',
+  codeqlAnalyze: 'github/codeql-action/analyze@66247203dcf72efb68872b786199cb9c02626e25 # v3.28.9',
+  trivy: 'aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0',
+  gitleaks: 'gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0',
+} as const;
 
 export interface WorkflowGenerationOptions {
   templateId?: string | null;
@@ -172,6 +209,139 @@ export async function detectRepoStackHint(repoDir: string): Promise<{
   return { templateId: 'nestjs-node', port: 3000, healthPath: '/health' };
 }
 
+function getCodeQlLanguageForTemplate(templateId: string): string | null {
+  switch (templateId) {
+    case 'nestjs-node':
+    case 'nextjs-node':
+      return 'javascript-typescript';
+    case 'python-fastapi':
+      return 'python';
+    case 'go-microservice':
+      return 'go';
+    case 'java-springboot':
+      return 'java-kotlin';
+    default:
+      return null;
+  }
+}
+
+export function generateDependabotYaml(templateId: string): string {
+  const ecosystems: Array<{ ecosystem: string; directory: string }> = [
+    { ecosystem: 'github-actions', directory: '/' },
+    { ecosystem: 'docker', directory: '/' },
+  ];
+  if (templateId === 'nestjs-node' || templateId === 'nextjs-node') {
+    ecosystems.push({ ecosystem: 'npm', directory: '/' });
+  } else if (templateId === 'laravel-php') {
+    ecosystems.push({ ecosystem: 'composer', directory: '/' });
+    ecosystems.push({ ecosystem: 'npm', directory: '/' });
+  } else if (templateId === 'python-fastapi') {
+    ecosystems.push({ ecosystem: 'pip', directory: '/' });
+  } else if (templateId === 'go-microservice') {
+    ecosystems.push({ ecosystem: 'gomod', directory: '/' });
+  } else if (templateId === 'java-springboot') {
+    ecosystems.push({ ecosystem: 'maven', directory: '/' });
+  }
+
+  return `# Mises à jour de sécurité automatisées — Généré par SecOps & Git Sync
+version: 2
+updates:
+${ecosystems
+  .map(
+    (e) => `  - package-ecosystem: "${e.ecosystem}"
+    directory: "${e.directory}"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5`
+  )
+  .join('\n')}
+`;
+}
+
+export interface WorkflowValidationResult {
+  valid: boolean;
+  engine: 'actionlint+js-yaml' | 'js-yaml-structural';
+  errors: string[];
+  warnings: string[];
+}
+
+export async function validateWorkflowYamlContent(
+  workflowYaml: string
+): Promise<WorkflowValidationResult> {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const loaded = loadYaml(workflowYaml);
+    if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) {
+      errors.push('Le workflow YAML doit définir un objet racine valide.');
+    } else {
+      parsed = loaded as Record<string, unknown>;
+    }
+  } catch (err) {
+    errors.push(`Syntaxe YAML invalide : ${err instanceof Error ? err.message : 'erreur parseur'}`);
+  }
+
+  // Enforce Phase 1 & Phase 4 security invariants
+  if (/^\s*if:\s*.*\bsecrets\.[A-Z0-9_]+/im.test(workflowYaml)) {
+    errors.push('Expression interdite : secrets.* référencé directement dans une condition if:.');
+  }
+  if (/StrictHostKeyChecking\s*=\s*(no|accept-new)/i.test(workflowYaml)) {
+    errors.push('Sécurité SSH : StrictHostKeyChecking=no/accept-new interdit (utilisez known_hosts + StrictHostKeyChecking=yes).');
+  }
+  if (/curl[^\n]*(127\.0\.0\.1|localhost)[^\n]*\|\|\s*true/i.test(workflowYaml)) {
+    errors.push('Healthcheck production : "|| true" interdit sur la sonde de santé.');
+  }
+
+  // Verify 40-char SHA pinning on all `uses:` lines
+  const usesLines = workflowYaml.match(/^\s*-?\s*uses:\s*([^\s#]+)/gm) || [];
+  for (const rawLine of usesLines) {
+    const ref = rawLine.replace(/^\s*-?\s*uses:\s*/, '').trim();
+    if (ref.startsWith('./') || ref.startsWith('docker://')) continue;
+    const atParts = ref.split('@');
+    const sha = atParts[1] || '';
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      errors.push(`Action non épinglée par SHA 40 caractères : "${ref}".`);
+    }
+  }
+
+  if (parsed) {
+    if (!parsed.permissions) {
+      errors.push('Bloc permissions: explicite manquant au niveau du workflow.');
+    }
+    if (!parsed.jobs || typeof parsed.jobs !== 'object') {
+      errors.push('Aucun job défini dans le workflow.');
+    }
+  }
+
+  let engine: WorkflowValidationResult['engine'] = 'js-yaml-structural';
+  if (await commandExists('actionlint')) {
+    engine = 'actionlint+js-yaml';
+    const tmpDir = await fs.mkdtemp(path.join(getPreviewsDir(), 'actionlint-')).catch(async () => {
+      const os = await import('node:os');
+      return fs.mkdtemp(path.join(os.tmpdir(), 'actionlint-'));
+    });
+    const wfTmp = path.join(tmpDir, 'ci-cd.yml');
+    try {
+      await fs.writeFile(wfTmp, workflowYaml, 'utf-8');
+      await execFileAsync('actionlint', ['-no-color', wfTmp], { timeout: 10000 });
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      const detail = (e.stdout || e.stderr || e.message || 'erreur actionlint').trim();
+      for (const line of detail.split('\n').filter(Boolean).slice(0, 6)) {
+        errors.push(`actionlint: ${line}`);
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  } else {
+    warnings.push('Binaire actionlint absent sur cet hôte — validation YAML structurelle + règles SecOps appliquée.');
+  }
+
+  return { valid: errors.length === 0, engine, errors, warnings };
+}
+
 export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): string {
   const slug = sanitizeSlug(opts.slug);
   const templateId = opts.templateId || 'nestjs-node';
@@ -188,39 +358,43 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
       ? opts.previewDomainBase.toLowerCase()
       : baseDomain;
 
+  const codeqlLang = getCodeQlLanguageForTemplate(templateId);
+
   let testSteps = '';
   if (templateId === 'laravel-php') {
     testSteps = `      - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@v2
+        uses: ${PINNED_GITHUB_ACTIONS.setupPhp}
         with:
           php-version: "8.4"
           extensions: pdo_mysql, pdo_pgsql, redis, mbstring, xml
           coverage: none
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 26 LTS
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Install Composer & NPM dependencies
         run: |
           composer install --no-interaction --prefer-dist --optimize-autoloader
-          if [ -f package.json ]; then npm ci && npm run build; fi
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then npm ci; else npm install; fi
+            npm run build
+          fi
 
-      - name: Lint (Laravel Pint) & Unit Tests
+      - name: Lint (Laravel Pint) & PHPUnit 12 Tests
         run: |
           if [ -f vendor/bin/pint ]; then ./vendor/bin/pint --test; fi
-          php artisan test || ./vendor/bin/phpunit || true`;
+          php artisan test`;
   } else if (templateId === 'nestjs-node') {
-    testSteps = `      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+    testSteps = `      - name: Setup Node.js 26 LTS
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
         with:
-          node-version: "22"
-          cache: "npm"
+          node-version: "26"
 
       - name: Install dependencies & Prisma generate
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
           if [ -f prisma/schema.prisma ]; then npx prisma generate; fi
 
       - name: Lint, Typecheck, Build & Tests
@@ -228,44 +402,43 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
           npm run lint --if-present
           npx tsc --noEmit
           npm run build
-          npm test --if-present`;
+          npm test`;
   } else if (templateId === 'nextjs-node') {
-    testSteps = `      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+    testSteps = `      - name: Setup Node.js 26 LTS
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
         with:
-          node-version: "22"
-          cache: "npm"
+          node-version: "26"
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
-      - name: Lint, Typecheck & Build Next.js
+      - name: Lint, Typecheck, Build & Tests
         run: |
           npm run lint --if-present
           npx tsc --noEmit
           npm run build
-          npm test --if-present`;
+          npm test`;
   } else if (templateId === 'python-fastapi') {
-    testSteps = `      - name: Setup Python 3.13
-        uses: actions/setup-python@v5
+    testSteps = `      - name: Setup Python 3.15
+        uses: ${PINNED_GITHUB_ACTIONS.setupPython}
         with:
-          python-version: "3.13"
-          cache: "pip"
+          python-version: "3.15"
 
       - name: Install dependencies & Linters
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest ruff
+          pip install -r requirements.txt
 
       - name: Ruff Lint & Pytest
         run: |
-          ruff check . || true
-          pytest -q || true`;
+          ruff check .
+          pytest -q`;
   } else if (templateId === 'go-microservice') {
-    testSteps = `      - name: Setup Go 1.24
-        uses: actions/setup-go@v5
+    testSteps = `      - name: Setup Go 1.27
+        uses: ${PINNED_GITHUB_ACTIONS.setupGo}
         with:
-          go-version: "1.24"
+          go-version: "1.27"
 
       - name: Vet, Build & Test Go
         run: |
@@ -273,21 +446,48 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
           go test -race ./...
           go build ./...`;
   } else if (templateId === 'java-springboot') {
-    testSteps = `      - name: Setup Java 21 (Temurin)
-        uses: actions/setup-java@v4
+    testSteps = `      - name: Setup Java 25 LTS (Temurin)
+        uses: ${PINNED_GITHUB_ACTIONS.setupJava}
         with:
           distribution: "temurin"
-          java-version: "21"
-          cache: "maven"
+          java-version: "25"
 
       - name: Maven Test & Package
-        run: mvn -B verify -DskipITs`;
+        run: mvn -B verify`;
   } else {
     testSteps = `      - name: Validate Docker Compose Manifest
         run: docker compose -f docker-compose.yml config -q`;
   }
 
-  return `# Pipeline CI/CD & Previews automatisé — Généré par SecOps & Git Sync (Wilaya d'Alger)
+  const codeqlJob = codeqlLang
+    ? `
+  codeql-sast:
+    if: github.event.action != 'closed'
+    name: Analyse SAST CodeQL (${codeqlLang})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout source
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+
+      # Note licence : CodeQL / GHAS est gratuit sur dépôts publics ; sur dépôt privé, GitHub Code Security / GHAS est requis.
+      - name: Initialize CodeQL
+        uses: ${PINNED_GITHUB_ACTIONS.codeqlInit}
+        with:
+          languages: ${codeqlLang}
+
+      - name: Perform CodeQL Analysis
+        uses: ${PINNED_GITHUB_ACTIONS.codeqlAnalyze}
+        continue-on-error: true
+`
+    : `
+  # Note CodeQL : le langage de ce template (${templateId}) n'est pas supporté nativement par GitHub CodeQL.
+`;
+
+  return `# Pipeline CI/CD, Sécurité SecOps & Previews automatisé — Généré par SecOps & Git Sync (Wilaya d'Alger)
 name: CI-CD & PR Previews (${slug})
 
 on:
@@ -300,6 +500,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
   packages: write
   pull-requests: write
 
@@ -313,61 +514,144 @@ env:
   HEALTH_PATH: "${healthPath}"
 
 jobs:
-  lint-and-test:
+  qualite-et-tests:
     if: github.event.action != 'closed'
     name: Qualité, Lint & Tests (${templateId})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
 
 ${testSteps}
 
-  docker-build:
+  gitleaks-secret-scan:
     if: github.event.action != 'closed'
-    name: Build Docker Multi-Stage
-    needs: lint-and-test
+    name: Détection de Secrets (Gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout full history
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+        with:
+          fetch-depth: 0
+
+      # Note licence : Gitleaks-action requiert GITLEAKS_LICENSE pour les dépôts d'organisation GitHub.
+      - name: Scan secrets with Gitleaks
+        uses: ${PINNED_GITHUB_ACTIONS.gitleaks}
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: \${{ secrets.GITLEAKS_LICENSE }}
+
+  trivy-fs-and-sbom:
+    if: github.event.action != 'closed'
+    name: Vulnérabilités FS & SBOM CycloneDX (Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+
+      - name: Trivy Filesystem Scan (CRITICAL/HIGH)
+        uses: ${PINNED_GITHUB_ACTIONS.trivy}
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Générer SBOM CycloneDX
+        uses: ${PINNED_GITHUB_ACTIONS.trivy}
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: cyclonedx
+          output: sbom-cyclonedx.json
+
+      - name: Archiver SBOM CycloneDX
+        uses: ${PINNED_GITHUB_ACTIONS.uploadArtifact}
+        with:
+          name: sbom-cyclonedx-${slug}
+          path: sbom-cyclonedx.json
+          retention-days: 30
+${codeqlJob}
+  docker-build:
+    if: github.event.action != 'closed'
+    name: Build Docker Multi-Stage & Scan Image
+    needs: [qualite-et-tests, gitleaks-secret-scan, trivy-fs-and-sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    env:
+      HAS_GH_TOKEN: \${{ github.token != '' }}
+    steps:
+      - name: Checkout source
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
 
       - name: Setup QEMU & Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: ${PINNED_GITHUB_ACTIONS.dockerSetupQemu}
 
-      - name: Log in to GitHub Container Registry (si secret présent)
-        if: github.event_name == 'push' && secrets.GITHUB_TOKEN != ''
-        uses: docker/login-action@v3
+      - name: Setup Docker Buildx
+        uses: ${PINNED_GITHUB_ACTIONS.dockerSetupBuildx}
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && env.HAS_GH_TOKEN == 'true'
+        uses: ${PINNED_GITHUB_ACTIONS.dockerLogin}
         with:
           registry: ghcr.io
           username: \${{ github.actor }}
-          password: \${{ secrets.GITHUB_TOKEN }}
+          password: \${{ github.token }}
 
-      - name: Build Docker image
-        uses: docker/build-push-action@v6
+      - name: Build & Push Docker image
+        uses: ${PINNED_GITHUB_ACTIONS.dockerBuildPush}
         with:
           context: .
           push: \${{ github.event_name == 'push' && github.ref == 'refs/heads/${branch}' }}
+          load: \${{ github.event_name != 'push' || github.ref != 'refs/heads/${branch}' }}
           tags: |
             ghcr.io/\${{ github.repository }}:\${{ github.sha }}
             ghcr.io/\${{ github.repository }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Scan Image Conteneur (Trivy CRITICAL)
+        if: github.event_name != 'push' || github.ref != 'refs/heads/${branch}'
+        uses: ${PINNED_GITHUB_ACTIONS.trivy}
+        with:
+          scan-type: image
+          image-ref: ghcr.io/\${{ github.repository }}:\${{ github.sha }}
+          severity: CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
   deploy-preview:
     if: github.event_name == 'pull_request' && github.event.action != 'closed'
     name: Déploiement Preview PR
     needs: docker-build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      HAS_SECOPS_WEBHOOK: \${{ secrets.SECOPS_WEBHOOK_URL != '' && secrets.SECOPS_WEBHOOK_SECRET != '' }}
+      HAS_PREVIEW_SSH: \${{ secrets.PREVIEW_SSH_HOST != '' && secrets.PREVIEW_SSH_KEY != '' }}
     environment:
       name: preview-pr-\${{ github.event.pull_request.number }}
       url: https://pr-\${{ github.event.pull_request.number }}.${previewDomainBase}
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
 
       - name: Notifier orchestrateur SecOps (création environnement Preview)
-        if: secrets.SECOPS_WEBHOOK_URL != ''
+        if: env.HAS_SECOPS_WEBHOOK == 'true'
         env:
           WEBHOOK_URL: \${{ secrets.SECOPS_WEBHOOK_URL }}
           WEBHOOK_SECRET: \${{ secrets.SECOPS_WEBHOOK_SECRET }}
@@ -395,26 +679,41 @@ ${testSteps}
             -d "$PAYLOAD"
 
       - name: Déploiement SSH direct si configuré (PREVIEW_SSH_HOST)
-        if: secrets.PREVIEW_SSH_HOST != '' && secrets.PREVIEW_SSH_KEY != ''
+        if: env.HAS_PREVIEW_SSH == 'true'
         env:
           PR_NUM: \${{ github.event.pull_request.number }}
           PREVIEW_DOMAIN: pr-\${{ github.event.pull_request.number }}.${previewDomainBase}
+          SSH_HOST: \${{ secrets.PREVIEW_SSH_HOST }}
+          SSH_PORT: \${{ secrets.PREVIEW_SSH_PORT || '22' }}
+          SSH_USER: \${{ secrets.PREVIEW_SSH_USER || 'deploy' }}
+          SSH_KEY: \${{ secrets.PREVIEW_SSH_KEY }}
+          SSH_KNOWN_HOSTS: \${{ secrets.PREVIEW_SSH_KNOWN_HOSTS }}
         run: |
+          if [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Secret PREVIEW_SSH_KNOWN_HOSTS requis pour vérifier l'empreinte SSH de l'hôte."
+            exit 1
+          fi
           install -m 700 -d ~/.ssh
-          printf '%s\n' "\${{ secrets.PREVIEW_SSH_KEY }}" > ~/.ssh/deploy_ed25519
+          printf '%s\\n' "$SSH_KEY" > ~/.ssh/deploy_ed25519
           chmod 600 ~/.ssh/deploy_ed25519
-          SSH_OPTS="-i ~/.ssh/deploy_ed25519 -o StrictHostKeyChecking=accept-new -p \${{ secrets.PREVIEW_SSH_PORT || '22' }}"
+          printf '%s\\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/deploy_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -p $SSH_PORT"
           REMOTE_DIR="/opt/secops-apps/pr-\${PR_NUM}-${slug}"
-          ssh $SSH_OPTS "\${{ secrets.PREVIEW_SSH_USER || 'deploy' }}@\${{ secrets.PREVIEW_SSH_HOST }}" "mkdir -p $REMOTE_DIR"
-          tar --exclude=.git --exclude=node_modules --exclude=vendor -czf - . | ssh $SSH_OPTS "\${{ secrets.PREVIEW_SSH_USER || 'deploy' }}@\${{ secrets.PREVIEW_SSH_HOST }}" "tar -xzf - -C $REMOTE_DIR && cd $REMOTE_DIR && docker compose -p pr-\${PR_NUM}-${slug} up -d --build"
+          ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "mkdir -p $REMOTE_DIR"
+          tar --exclude=.git --exclude=node_modules --exclude=vendor -czf - . | ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "tar -xzf - -C $REMOTE_DIR && cd $REMOTE_DIR && docker compose -p pr-\${PR_NUM}-${slug} up -d --build"
 
   cleanup-preview:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
     name: Nettoyage Preview PR fermée
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HAS_SECOPS_WEBHOOK: \${{ secrets.SECOPS_WEBHOOK_URL != '' && secrets.SECOPS_WEBHOOK_SECRET != '' }}
     steps:
       - name: Supprimer Preview PR via Webhook SecOps
-        if: secrets.SECOPS_WEBHOOK_URL != ''
+        if: env.HAS_SECOPS_WEBHOOK == 'true'
         env:
           WEBHOOK_URL: \${{ secrets.SECOPS_WEBHOOK_URL }}
           WEBHOOK_SECRET: \${{ secrets.SECOPS_WEBHOOK_SECRET }}
@@ -432,23 +731,88 @@ ${testSteps}
     name: Déploiement Blue/Green Production (${baseDomain})
     needs: docker-build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HAS_PROD_SSH: \${{ secrets.PROD_SSH_HOST != '' && secrets.PROD_SSH_KEY != '' }}
+      HAS_SECOPS_WEBHOOK: \${{ secrets.SECOPS_WEBHOOK_URL != '' && secrets.SECOPS_WEBHOOK_SECRET != '' }}
     environment:
       name: production
       url: https://${baseDomain}
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
 
-      - name: Déploiement SSH Production + Healthcheck
-        if: secrets.PROD_SSH_HOST != '' && secrets.PROD_SSH_KEY != ''
+      - name: Déploiement SSH Production + Healthcheck & Rollback
+        if: env.HAS_PROD_SSH == 'true'
+        env:
+          SSH_HOST: \${{ secrets.PROD_SSH_HOST }}
+          SSH_PORT: \${{ secrets.PROD_SSH_PORT || '22' }}
+          SSH_USER: \${{ secrets.PROD_SSH_USER || 'deploy' }}
+          SSH_KEY: \${{ secrets.PROD_SSH_KEY }}
+          SSH_KNOWN_HOSTS: \${{ secrets.PROD_SSH_KNOWN_HOSTS }}
         run: |
+          if [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Secret PROD_SSH_KNOWN_HOSTS requis pour vérifier l'empreinte SSH de production."
+            exit 1
+          fi
           install -m 700 -d ~/.ssh
-          printf '%s\n' "\${{ secrets.PROD_SSH_KEY }}" > ~/.ssh/prod_ed25519
+          printf '%s\\n' "$SSH_KEY" > ~/.ssh/prod_ed25519
           chmod 600 ~/.ssh/prod_ed25519
-          SSH_OPTS="-i ~/.ssh/prod_ed25519 -o StrictHostKeyChecking=accept-new -p \${{ secrets.PROD_SSH_PORT || '22' }}"
+          printf '%s\\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/prod_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -p $SSH_PORT"
           REMOTE_DIR="/opt/secops-apps/${slug}"
-          ssh $SSH_OPTS "\${{ secrets.PROD_SSH_USER || 'deploy' }}@\${{ secrets.PROD_SSH_HOST }}" "mkdir -p $REMOTE_DIR"
-          tar --exclude=.git --exclude=node_modules --exclude=vendor -czf - . | ssh $SSH_OPTS "\${{ secrets.PROD_SSH_USER || 'deploy' }}@\${{ secrets.PROD_SSH_HOST }}" "tar -xzf - -C $REMOTE_DIR && cd $REMOTE_DIR && docker compose up -d --build && (curl -fsS http://127.0.0.1:${port}${healthPath} || true)"
+          ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && if [ -f docker-compose.yml ]; then cp docker-compose.yml docker-compose.rollback.yml; fi && : > .rollback-images && for cid in \$(docker compose -p '${slug}' ps -q 2>/dev/null); do img_id=\$(docker inspect -f '{{.Image}}' \"\$cid\" 2>/dev/null || true); img_ref=\$(docker inspect -f '{{.Config.Image}}' \"\$cid\" 2>/dev/null || true); if [ -n \"\$img_id\" ] && [ -n \"\$img_ref\" ]; then printf '%s|%s\\n' \"\$img_ref\" \"\$img_id\" >> .rollback-images; fi; done"
+          tar --exclude=.git --exclude=node_modules --exclude=vendor -czf - . | ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "
+            set -e
+            tar -xzf - -C '$REMOTE_DIR'
+            cd '$REMOTE_DIR'
+            rollback_release() {
+              echo '::error::Déploiement/Healthcheck production en échec — rollback automatique.'
+              if [ -s .rollback-images ]; then
+                while IFS='|' read -r img_ref img_id; do
+                  [ -n \"\$img_ref\" ] && [ -n \"\$img_id\" ] && docker tag \"\$img_id\" \"\$img_ref\" 2>/dev/null || true
+                done < .rollback-images
+              fi
+              if [ -f docker-compose.rollback.yml ]; then
+                cp docker-compose.rollback.yml docker-compose.yml
+                docker compose -p '${slug}' up -d --no-build --remove-orphans || docker compose -p '${slug}' down --remove-orphans
+              else
+                docker compose -p '${slug}' down --remove-orphans
+              fi
+            }
+            if ! docker compose -p '${slug}' up -d --build; then
+              rollback_release
+              exit 1
+            fi
+            HEALTH_OK=0
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if curl -fsS --max-time 5 'http://127.0.0.1:${port}${healthPath}' >/dev/null; then
+                HEALTH_OK=1
+                break
+              fi
+              sleep 3
+            done
+            if [ \"\$HEALTH_OK\" -ne 1 ]; then
+              rollback_release
+              exit 1
+            fi
+          "
+
+      - name: Notifier SecOps de l'échec / rollback production
+        if: failure() && env.HAS_PROD_SSH == 'true' && env.HAS_SECOPS_WEBHOOK == 'true'
+        env:
+          WEBHOOK_URL: \${{ secrets.SECOPS_WEBHOOK_URL }}
+          WEBHOOK_SECRET: \${{ secrets.SECOPS_WEBHOOK_SECRET }}
+        run: |
+          PAYLOAD='{"event":"production_rollback","repository":{"full_name":"\${{ github.repository }}"},"sha":"\${{ github.sha }}","domain":"${baseDomain}"}'
+          SIG=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.* //')
+          curl -fsS -X POST "$WEBHOOK_URL" \\
+            -H "Content-Type: application/json" \\
+            -H "X-GitHub-Event: deployment_status" \\
+            -H "X-Hub-Signature-256: sha256=$SIG" \\
+            -d "$PAYLOAD" || true
 `;
 }
 
@@ -509,7 +873,7 @@ export async function generateWorkflowForRepo(input: {
       templateId: string | null;
       proxyEngine: 'nginx' | 'traefik';
     }>
-  >(DEPLOYMENTS_FILE, []);
+  >(getDeploymentsFile(), []);
   const linkedDep = deployments.find((d) => d.repoId === input.repoId);
 
   const slug = sanitizeSlug(linkedDep?.domain?.split('.')[0] || repo.name);
@@ -731,12 +1095,12 @@ function buildPreviewComposeYaml(opts: {
     opts.templateId === 'laravel-php'
       ? 'php:8.4-fpm-alpine'
       : opts.templateId === 'python-fastapi'
-      ? 'python:3.13-slim'
+      ? 'python:3.15-slim'
       : opts.templateId === 'go-microservice'
-      ? 'golang:1.24-alpine'
+      ? 'golang:1.27-alpine'
       : opts.templateId === 'java-springboot'
-      ? 'eclipse-temurin:21-jre-alpine'
-      : 'node:22-alpine';
+      ? 'eclipse-temurin:25-jre-alpine'
+      : 'node:26-alpine';
 
   const buildSection = opts.hasDockerfile
     ? `    build:\n      context: .\n      dockerfile: Dockerfile`
@@ -850,7 +1214,7 @@ async function allocatePreviewPort(
 }
 
 export async function listPreviewEnvironments(repoId?: string): Promise<PreviewEnvironmentRecord[]> {
-  const all = await readJson<PreviewEnvironmentRecord[]>(PREVIEWS_FILE, []);
+  const all = await readJson<PreviewEnvironmentRecord[]>(getPreviewsFile(), []);
   const sorted = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return repoId ? sorted.filter((p) => p.repoId === repoId) : sorted;
 }
@@ -884,7 +1248,7 @@ export async function deployPreviewEnvironment(input: {
       proxyEngine: 'nginx' | 'traefik';
       templateId: string | null;
     }>
-  >(DEPLOYMENTS_FILE, []);
+  >(getDeploymentsFile(), []);
   const linkedDep = deployments.find((d) => d.repoId === input.repoId);
   const detected = await detectRepoStackHint(repo.localPath);
 
@@ -909,16 +1273,16 @@ export async function deployPreviewEnvironment(input: {
     nodes.find((n) => n.id === (input.nodeId || linkedDep?.nodeId)) || nodes[0];
   if (!targetNode) throw new Error('Aucun nœud cible disponible.');
 
-  const existingList = await readJson<PreviewEnvironmentRecord[]>(PREVIEWS_FILE, []);
+  const existingList = await readJson<PreviewEnvironmentRecord[]>(getPreviewsFile(), []);
   const existingItem = existingList.find(
     (p) => p.repoId === input.repoId && p.prNumber === prNumber
   );
   const previewPort =
     existingItem?.previewPort || (await allocatePreviewPort(existingList, deployments));
 
-  await fs.mkdir(PREVIEWS_DIR, { recursive: true });
-  const previewDir = path.resolve(PREVIEWS_DIR, composeProject);
-  if (!previewDir.startsWith(PREVIEWS_DIR + path.sep)) {
+  await fs.mkdir(getPreviewsDir(), { recursive: true });
+  const previewDir = path.resolve(getPreviewsDir(), composeProject);
+  if (!previewDir.startsWith(getPreviewsDir() + path.sep)) {
     throw new Error('Chemin preview hors périmètre.');
   }
 
@@ -929,15 +1293,10 @@ export async function deployPreviewEnvironment(input: {
   if (!repo.isSandbox && repo.remoteUrl && input.branch) {
     try {
       await fs.rm(previewDir, { recursive: true, force: true });
-      const cloneArgs: string[] = [];
-      if (token) {
-        const basic = Buffer.from(`x-access-token:${token}`, 'utf-8').toString('base64');
-        cloneArgs.push('-c', `http.extraheader=AUTHORIZATION: basic ${basic}`);
-      }
-      cloneArgs.push('clone', '--depth', '1', '--branch', branch, repo.remoteUrl, previewDir);
+      const cloneArgs = ['clone', '--depth', '1', '--branch', branch, repo.remoteUrl, previewDir];
       await execFileAsync('git', cloneArgs, {
-        cwd: PREVIEWS_DIR,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+        cwd: getPreviewsDir(),
+        env: buildGitAuthEnv(process.env, token),
         timeout: 25000,
       });
       await fs.rm(path.join(previewDir, '.git'), { recursive: true, force: true });
@@ -1177,12 +1536,12 @@ export async function deployPreviewEnvironment(input: {
   };
 
   const next = [record, ...existingList.filter((p) => p.id !== record.id)];
-  await writeJson(PREVIEWS_FILE, next);
+  await writeJson(getPreviewsFile(), next);
   return record;
 }
 
 export async function probePreviewEnvironment(id: string): Promise<PreviewEnvironmentRecord> {
-  const list = await readJson<PreviewEnvironmentRecord[]>(PREVIEWS_FILE, []);
+  const list = await readJson<PreviewEnvironmentRecord[]>(getPreviewsFile(), []);
   const item = list.find((p) => p.id === id);
   if (!item) throw new Error('Environnement de preview introuvable.');
 
@@ -1225,12 +1584,12 @@ export async function probePreviewEnvironment(id: string): Promise<PreviewEnviro
   }
 
   item.updatedAt = new Date().toISOString();
-  await writeJson(PREVIEWS_FILE, list);
+  await writeJson(getPreviewsFile(), list);
   return item;
 }
 
 export async function destroyPreviewEnvironment(id: string): Promise<{ removedId: string }> {
-  const list = await readJson<PreviewEnvironmentRecord[]>(PREVIEWS_FILE, []);
+  const list = await readJson<PreviewEnvironmentRecord[]>(getPreviewsFile(), []);
   const item = list.find((p) => p.id === id);
   if (!item) throw new Error('Environnement de preview introuvable.');
 
@@ -1247,7 +1606,7 @@ export async function destroyPreviewEnvironment(id: string): Promise<{ removedId
     ].join(' ; ');
     await execRemoteSshCommand(node.id, cleanupCmd, 45000).catch(() => {});
   } else if (await commandExists('docker')) {
-    const previewDir = path.resolve(PREVIEWS_DIR, item.composeProject);
+    const previewDir = path.resolve(getPreviewsDir(), item.composeProject);
     await execFileAsync(
       'docker',
       ['compose', '-p', item.composeProject, '-f', 'docker-compose.preview.yml', 'down', '-v', '--remove-orphans'],
@@ -1259,13 +1618,13 @@ export async function destroyPreviewEnvironment(id: string): Promise<{ removedId
     await removeProxyRoute(item.proxyRouteId).catch(() => {});
   }
 
-  const previewDir = path.resolve(PREVIEWS_DIR, item.composeProject);
-  if (previewDir.startsWith(PREVIEWS_DIR + path.sep)) {
+  const previewDir = path.resolve(getPreviewsDir(), item.composeProject);
+  if (previewDir.startsWith(getPreviewsDir() + path.sep)) {
     await fs.rm(previewDir, { recursive: true, force: true }).catch(() => {});
   }
 
   await writeJson(
-    PREVIEWS_FILE,
+    getPreviewsFile(),
     list.filter((p) => p.id !== id)
   );
   return { removedId: id };
@@ -1275,7 +1634,7 @@ export async function destroyPreviewsForClosedPr(
   repoId: string,
   prNumber: number
 ): Promise<number> {
-  const list = await readJson<PreviewEnvironmentRecord[]>(PREVIEWS_FILE, []);
+  const list = await readJson<PreviewEnvironmentRecord[]>(getPreviewsFile(), []);
   const targets = list.filter((p) => p.repoId === repoId && p.prNumber === prNumber);
   let removed = 0;
   for (const t of targets) {

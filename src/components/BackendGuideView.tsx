@@ -23,7 +23,7 @@ import type { RepoStatusDetail } from '../types';
 
 export interface GuideNavigateTarget {
   tab: 'deploy' | 'docker' | 'sync' | 'logs';
-  deploySubView?: 'catalog' | 'cicd' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
+  deploySubView?: 'catalog' | 'secops' | 'cicd' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
   dockerSubView?: 'containers' | 'observability' | 'db' | 'backups';
   syncSubView?: 'operations' | 'files' | 'ideas';
   repoId?: string;
@@ -168,7 +168,7 @@ const WORKFLOW_CARDS: ReadonlyArray<{
     step: '01',
     title: 'Créer le projet, GitHub & Coffre .env',
     summary:
-      'Générez un projet complet (NestJS 11, Laravel 12, Next.js 15, FastAPI, Go 1.24, Spring Boot 3.4), créez son dépôt GitHub automatiquement et sécurisez les secrets.',
+      'Générez un projet complet (NestJS 12, Laravel 13, Next.js 16.5, FastAPI, Go 1.27, Spring Boot 4.2), créez son dépôt GitHub automatiquement et sécurisez les secrets.',
     actions: [
       'Sélectionnez la stack dans Déploiement 1-Clic et cochez « Créer sur GitHub ».',
       'Activez l’installation automatique des dépendances (npm / composer si disponible).',
@@ -185,8 +185,8 @@ const WORKFLOW_CARDS: ReadonlyArray<{
       'Créez ou modifiez les conteneurs, ajustez les quotas CPU/RAM, buildez en amd64/arm64 et éditez docker-compose.yml.',
     actions: [
       'Ajoutez ou modifiez ports, variables env et réseaux depuis Conteneurs.',
-      'Générez un Dockerfile multi-stage (Node 22, PHP 8.4, Python 3.13, Go 1.24) + docker-bake.hcl.',
-      'Insérez PostgreSQL 17, Redis 7.4, RabbitMQ 4.0 ou Worker en 1 clic dans Compose.',
+      'Générez un Dockerfile multi-stage (Node 26 LTS, PHP 8.5, Python 3.15, Go 1.27) + docker-bake.hcl.',
+      'Insérez PostgreSQL 18, Redis 8.2, RabbitMQ 4.2 ou Worker en 1 clic dans Compose.',
     ],
     ctaLabel: 'Ouvrir Studio Docker',
     target: { tab: 'docker', dockerSubView: 'containers' },
@@ -255,11 +255,11 @@ const FRAMEWORK_STACK_MAP: ReadonlyArray<{
   stack: string;
   files: string;
 }> = [
-  { framework: 'Prisma 6', stack: 'NestJS 11 / Node 22', files: 'prisma/schema.prisma, prisma/migrations/' },
-  { framework: 'TypeORM', stack: 'NestJS 11 / TypeScript 5.8', files: 'src/migrations/, ormconfig' },
-  { framework: 'Alembic', stack: 'FastAPI 0.115 / Python 3.13', files: 'alembic.ini, alembic/versions/' },
-  { framework: 'Artisan', stack: 'Laravel 12 / PHP 8.4', files: 'database/migrations/, database/seeders/' },
-  { framework: 'Flyway', stack: 'Spring Boot 3.4 / Java 21', files: 'src/main/resources/db/migration/V*.sql' },
+  { framework: 'Prisma 7', stack: 'NestJS 12 / Node 26 LTS', files: 'prisma/schema.prisma, prisma/migrations/' },
+  { framework: 'TypeORM', stack: 'NestJS 12 / TypeScript 6.0', files: 'src/migrations/, ormconfig' },
+  { framework: 'Alembic', stack: 'FastAPI 0.165+ / Python 3.15', files: 'alembic.ini, alembic/versions/' },
+  { framework: 'Artisan', stack: 'Laravel 13 / PHP 8.5', files: 'database/migrations/, database/seeders/' },
+  { framework: 'Flyway', stack: 'Spring Boot 4.2 / Java 25 LTS', files: 'src/main/resources/db/migration/V*.sql' },
 ];
 
 const ALLOWED_SHELL_COMMANDS = [

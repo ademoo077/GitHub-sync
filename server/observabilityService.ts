@@ -10,7 +10,11 @@ import { listDeployments } from './deployPlatformService.ts';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_CONTAINER_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 
@@ -121,8 +125,9 @@ function resolveSafeWorkspaceDir(repoId: string): string {
   if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) {
     throw new Error('Identifiant de dépôt invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const root = getWorkspacesRoot();
+  const repoDir = path.resolve(root, cleanId);
+  if (!repoDir.startsWith(root + path.sep)) {
     throw new Error('Accès hors du répertoire autorisé.');
   }
   return repoDir;
@@ -338,7 +343,7 @@ export async function execInContainer(
   // Confined workspace sandbox execution for inspect/diagnostic commands
   const cwd = target.repoName
     ? resolveSafeWorkspaceDir(target.repoName)
-    : WORKSPACES_ROOT;
+    : getWorkspacesRoot();
 
   if (bin === 'env' || bin === 'printenv') {
     const safeLines = [

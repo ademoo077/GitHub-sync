@@ -7,10 +7,20 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const MIGRATION_HISTORY_FILE = path.join(INFRA_DIR, 'migrations-history.json');
-const DB_SANDBOX_FILE = path.join(INFRA_DIR, 'db-sandbox.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+function getMigrationHistoryFile(): string {
+  return path.join(getInfraDir(), 'migrations-history.json');
+}
+function getDbSandboxFile(): string {
+  return path.join(getInfraDir(), 'db-sandbox.json');
+}
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_FILENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/;
@@ -88,8 +98,9 @@ function resolveSafeWorkspaceDir(repoId: string): string {
   if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) {
     throw new Error('Identifiant de dépôt invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const root = getWorkspacesRoot();
+  const repoDir = path.resolve(root, cleanId);
+  if (!repoDir.startsWith(root + path.sep)) {
     throw new Error('Accès hors du répertoire autorisé.');
   }
   return repoDir;
@@ -128,7 +139,7 @@ async function hasBinary(bin: string, args: string[] = ['--version']): Promise<b
 
 async function readMigrationHistory(): Promise<MigrationHistoryRecord[]> {
   try {
-    const raw = await fs.readFile(MIGRATION_HISTORY_FILE, 'utf-8');
+    const raw = await fs.readFile(getMigrationHistoryFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -137,10 +148,10 @@ async function readMigrationHistory(): Promise<MigrationHistoryRecord[]> {
 }
 
 async function appendMigrationHistory(record: MigrationHistoryRecord): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
+  await fs.mkdir(getInfraDir(), { recursive: true });
   const existing = await readMigrationHistory();
   const next = [record, ...existing].slice(0, 80);
-  await fs.writeFile(MIGRATION_HISTORY_FILE, JSON.stringify(next, null, 2), 'utf-8');
+  await fs.writeFile(getMigrationHistoryFile(), JSON.stringify(next, null, 2), 'utf-8');
 }
 
 async function listDirSafe(dirPath: string): Promise<string[]> {
@@ -664,7 +675,7 @@ interface DbSandboxStore {
 
 async function readDbSandbox(): Promise<DbSandboxStore> {
   try {
-    const raw = await fs.readFile(DB_SANDBOX_FILE, 'utf-8');
+    const raw = await fs.readFile(getDbSandboxFile(), 'utf-8');
     const parsed = JSON.parse(raw) as DbSandboxStore;
     if (parsed && typeof parsed === 'object') {
       return {
@@ -693,8 +704,8 @@ async function readDbSandbox(): Promise<DbSandboxStore> {
 }
 
 async function writeDbSandbox(store: DbSandboxStore): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
-  await fs.writeFile(DB_SANDBOX_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  await fs.mkdir(getInfraDir(), { recursive: true });
+  await fs.writeFile(getDbSandboxFile(), JSON.stringify(store, null, 2), 'utf-8');
 }
 
 function splitSqlValues(raw: string): unknown[] {

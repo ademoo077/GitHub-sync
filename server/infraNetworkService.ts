@@ -9,11 +9,23 @@ import { listPlatforms, validateExternalPlatformUrl } from './securityService.ts
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const PROXY_ROUTES_FILE = path.join(INFRA_DIR, 'proxy-routes.json');
-const FIREWALL_RULES_FILE = path.join(INFRA_DIR, 'firewall-rules.json');
-const CERTBOT_STATE_FILE = path.join(INFRA_DIR, 'certbot-state.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+function getProxyRoutesFile(): string {
+  return path.join(getInfraDir(), 'proxy-routes.json');
+}
+function getFirewallRulesFile(): string {
+  return path.join(getInfraDir(), 'firewall-rules.json');
+}
+function getCertbotStateFile(): string {
+  return path.join(getInfraDir(), 'certbot-state.json');
+}
 
 export interface ProxyRouteItem {
   id: string;
@@ -139,7 +151,7 @@ const DEFAULT_FIREWALL_RULES: FirewallRule[] = [
 ];
 
 async function ensureInfraDir(): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
+  await fs.mkdir(getInfraDir(), { recursive: true });
 }
 
 async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
@@ -249,10 +261,10 @@ async function scanProxyRoutes(): Promise<ProxyRouteItem[]> {
 
   // 2. Scan workspaces for Nginx configs & Traefik Compose labels
   try {
-    const entries = await fs.readdir(WORKSPACES_ROOT);
+    const entries = await fs.readdir(getWorkspacesRoot());
     for (const entry of entries) {
       if (entry.startsWith('_') || entry === 'registry.json' || entry === 'platforms.json') continue;
-      const repoDir = path.join(WORKSPACES_ROOT, entry);
+      const repoDir = path.join(getWorkspacesRoot(), entry);
       const stat = await fs.stat(repoDir).catch(() => null);
       if (!stat?.isDirectory()) continue;
 
@@ -273,7 +285,7 @@ async function scanProxyRoutes(): Promise<ProxyRouteItem[]> {
   }
 
   // 3. Merge operator-managed proxy routes
-  const managed = await readJsonFile<ProxyRouteItem[]>(PROXY_ROUTES_FILE, []);
+  const managed = await readJsonFile<ProxyRouteItem[]>(getProxyRoutesFile(), []);
   routes.push(...managed);
 
   return routes;
@@ -540,10 +552,10 @@ async function scanFirewall(listeningPorts: ListeningPortInfo[]): Promise<InfraO
   let engine: InfraOverview['firewall']['engine'] = 'policy-guard';
   let active = false;
   let defaultIncoming: 'deny' | 'allow' = 'deny';
-  let rules = await readJsonFile<FirewallRule[]>(FIREWALL_RULES_FILE, []);
+  let rules = await readJsonFile<FirewallRule[]>(getFirewallRulesFile(), []);
   if (rules.length === 0) {
     rules = DEFAULT_FIREWALL_RULES;
-    await writeJsonFile(FIREWALL_RULES_FILE, rules);
+    await writeJsonFile(getFirewallRulesFile(), rules);
   }
 
   if (await commandExists('ufw')) {
@@ -613,7 +625,7 @@ export async function getInfraOverview(): Promise<InfraOverview> {
     commandExists('traefik'),
     scanProxyRoutes(),
     scanListeningPorts(),
-    readJsonFile<CertbotSavedState>(CERTBOT_STATE_FILE, {
+    readJsonFile<CertbotSavedState>(getCertbotStateFile(), {
       lastRenewCheckAt: null,
       lastRenewCheckOk: null,
       lastRenewCheckLog: null,
@@ -679,8 +691,8 @@ export async function addProxyRoute(input: {
     status: tlsEnabled ? 'active' : 'warning',
   };
 
-  const existing = await readJsonFile<ProxyRouteItem[]>(PROXY_ROUTES_FILE, []);
-  await writeJsonFile(PROXY_ROUTES_FILE, [route, ...existing]);
+  const existing = await readJsonFile<ProxyRouteItem[]>(getProxyRoutesFile(), []);
+  await writeJsonFile(getProxyRoutesFile(), [route, ...existing]);
   return route;
 }
 
@@ -693,7 +705,7 @@ export async function updateProxyRouteUpstream(
   if (!cleaned || !/^(https?:\/\/)?[a-zA-Z0-9._-]+(:\d{1,5})?(\/.*)?$/.test(upstream)) {
     return null;
   }
-  const existing = await readJsonFile<ProxyRouteItem[]>(PROXY_ROUTES_FILE, []);
+  const existing = await readJsonFile<ProxyRouteItem[]>(getProxyRoutesFile(), []);
   let updatedItem: ProxyRouteItem | null = null;
   const next = existing.map((r) => {
     if (r.id !== cleaned) return r;
@@ -701,7 +713,7 @@ export async function updateProxyRouteUpstream(
     return updatedItem;
   });
   if (updatedItem) {
-    await writeJsonFile(PROXY_ROUTES_FILE, next);
+    await writeJsonFile(getProxyRoutesFile(), next);
   }
   return updatedItem;
 }
@@ -709,9 +721,9 @@ export async function updateProxyRouteUpstream(
 export async function removeProxyRoute(id: string): Promise<void> {
   const cleaned = id.trim();
   if (!cleaned) throw new Error('Identifiant de route requis.');
-  const existing = await readJsonFile<ProxyRouteItem[]>(PROXY_ROUTES_FILE, []);
+  const existing = await readJsonFile<ProxyRouteItem[]>(getProxyRoutesFile(), []);
   await writeJsonFile(
-    PROXY_ROUTES_FILE,
+    getProxyRoutesFile(),
     existing.filter((r) => r.id !== cleaned)
   );
 }
@@ -774,14 +786,14 @@ export async function testProxyConfiguration(): Promise<ProxyConfigTestResult> {
     details,
   };
 
-  const state = await readJsonFile<CertbotSavedState>(CERTBOT_STATE_FILE, {
+  const state = await readJsonFile<CertbotSavedState>(getCertbotStateFile(), {
     lastRenewCheckAt: null,
     lastRenewCheckOk: null,
     lastRenewCheckLog: null,
     lastProxyTest: null,
   });
   state.lastProxyTest = result;
-  await writeJsonFile(CERTBOT_STATE_FILE, state);
+  await writeJsonFile(getCertbotStateFile(), state);
 
   return result;
 }
@@ -824,7 +836,7 @@ export async function runCertbotRenewCheck(): Promise<InfraOverview['certbotStat
     }
   }
 
-  const state = await readJsonFile<CertbotSavedState>(CERTBOT_STATE_FILE, {
+  const state = await readJsonFile<CertbotSavedState>(getCertbotStateFile(), {
     lastRenewCheckAt: null,
     lastRenewCheckOk: null,
     lastRenewCheckLog: null,
@@ -833,7 +845,7 @@ export async function runCertbotRenewCheck(): Promise<InfraOverview['certbotStat
   state.lastRenewCheckAt = new Date().toISOString();
   state.lastRenewCheckOk = ok;
   state.lastRenewCheckLog = logs.join('\n');
-  await writeJsonFile(CERTBOT_STATE_FILE, state);
+  await writeJsonFile(getCertbotStateFile(), state);
 
   const overview = await getInfraOverview();
   return overview.certbotStatus;
@@ -877,7 +889,7 @@ export async function addFirewallRule(input: {
     }
   }
 
-  const rules = await readJsonFile<FirewallRule[]>(FIREWALL_RULES_FILE, DEFAULT_FIREWALL_RULES);
+  const rules = await readJsonFile<FirewallRule[]>(getFirewallRulesFile(), DEFAULT_FIREWALL_RULES);
   const newRule: FirewallRule = {
     id: `fw-${crypto.randomBytes(4).toString('hex')}`,
     port,
@@ -888,14 +900,14 @@ export async function addFirewallRule(input: {
     source: 'policy-baseline',
   };
   const updated = [newRule, ...rules];
-  await writeJsonFile(FIREWALL_RULES_FILE, updated);
+  await writeJsonFile(getFirewallRulesFile(), updated);
   return updated;
 }
 
 export async function removeFirewallRule(id: string): Promise<FirewallRule[]> {
   const cleaned = id.trim();
-  const rules = await readJsonFile<FirewallRule[]>(FIREWALL_RULES_FILE, DEFAULT_FIREWALL_RULES);
+  const rules = await readJsonFile<FirewallRule[]>(getFirewallRulesFile(), DEFAULT_FIREWALL_RULES);
   const next = rules.filter((r) => r.id !== cleaned);
-  await writeJsonFile(FIREWALL_RULES_FILE, next);
+  await writeJsonFile(getFirewallRulesFile(), next);
   return next;
 }

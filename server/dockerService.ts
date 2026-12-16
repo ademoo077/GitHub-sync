@@ -9,9 +9,17 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 const DOCKER_SOCK = '/var/run/docker.sock';
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const IMAGES_REGISTRY_FILE = path.join(INFRA_DIR, 'docker-images.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+function getImagesRegistryFile(): string {
+  return path.join(getInfraDir(), 'docker-images.json');
+}
 const SAFE_CONTAINER_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_IMAGE_NAME_REGEX = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
@@ -168,8 +176,9 @@ function resolveSafeWorkspaceDir(repoId: string): string {
   if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) {
     throw new Error('Identifiant de dépôt invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const root = getWorkspacesRoot();
+  const repoDir = path.resolve(root, cleanId);
+  if (!repoDir.startsWith(root + path.sep)) {
     throw new Error('Accès hors du répertoire de travail interdit.');
   }
   return repoDir;
@@ -539,15 +548,16 @@ async function scanWorkspaceComposeFiles(): Promise<{
   const allNetworks: DockerNetworkInfo[] = [];
 
   let entries: string[] = [];
+  const root = getWorkspacesRoot();
   try {
-    entries = await fs.readdir(WORKSPACES_ROOT);
+    entries = await fs.readdir(root);
   } catch {
     return { containers: [], networks: [] };
   }
 
   for (const entry of entries) {
     if (entry.startsWith('_') || entry === 'registry.json') continue;
-    const repoDir = path.join(WORKSPACES_ROOT, entry);
+    const repoDir = path.join(root, entry);
     const stat = await fs.stat(repoDir).catch(() => null);
     if (!stat?.isDirectory()) continue;
 
@@ -1099,7 +1109,7 @@ export async function upsertContainer(input: ContainerUpsertInput): Promise<{
   return {
     overview: await getDockerOverview(),
     message,
-    composePath: path.relative(WORKSPACES_ROOT, composePath),
+    composePath: path.relative(getWorkspacesRoot(), composePath),
   };
 }
 
@@ -1234,7 +1244,7 @@ export async function saveWorkspaceCompose(
 
 async function readImageRegistry(): Promise<DockerImageInfo[]> {
   try {
-    const raw = await fs.readFile(IMAGES_REGISTRY_FILE, 'utf-8');
+    const raw = await fs.readFile(getImagesRegistryFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -1243,8 +1253,8 @@ async function readImageRegistry(): Promise<DockerImageInfo[]> {
 }
 
 async function writeImageRegistry(images: DockerImageInfo[]): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
-  await fs.writeFile(IMAGES_REGISTRY_FILE, JSON.stringify(images, null, 2), 'utf-8');
+  await fs.mkdir(getInfraDir(), { recursive: true });
+  await fs.writeFile(getImagesRegistryFile(), JSON.stringify(images, null, 2), 'utf-8');
 }
 
 export async function listDockerImages(): Promise<DockerImageInfo[]> {
@@ -1291,14 +1301,14 @@ export function getDockerfilePreset(stack: string): string {
   switch (stack) {
     case 'nextjs-node':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --no-audit --no-fund
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
@@ -1310,22 +1320,23 @@ HEALTHCHECK --interval=15s --timeout=4s --retries=3 CMD wget -qO- http://127.0.0
 CMD ["node", "server.js"]
 `;
     case 'nestjs':
+    case 'nestjs-node':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --no-audit --no-fund
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 COPY . .
 RUN npx prisma generate || true
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
 COPY --from=builder --chown=appuser:appgroup /app/dist ./dist
 COPY --from=builder --chown=appuser:appgroup /app/package*.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi
 USER 1000:1000
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=4s --retries=3 CMD wget -qO- http://127.0.0.1:3000/health || exit 1
@@ -1333,13 +1344,13 @@ CMD ["node", "dist/main.js"]
 `;
     case 'python-fastapi':
       return `# syntax=docker/dockerfile:1.7
-FROM python:3.13-slim AS builder
+FROM python:3.15-slim AS builder
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-FROM python:3.13-slim AS runner
+FROM python:3.15-slim AS runner
 WORKDIR /app
 RUN groupadd -g 1000 appgroup && useradd -u 1000 -g appgroup -m appuser
 COPY --from=builder /install /usr/local
@@ -1351,7 +1362,7 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--worker
 `;
     case 'go-microservice':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -1368,14 +1379,14 @@ ENTRYPOINT ["/app/server"]
 `;
     case 'java-springboot':
       return `# syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21-alpine AS builder
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-25-alpine AS builder
 WORKDIR /workspace
 COPY pom.xml ./
 RUN mvn -B dependency:go-offline
 COPY src ./src
 RUN mvn -B package -DskipTests
 
-FROM eclipse-temurin:21-jre-alpine AS runner
+FROM eclipse-temurin:25-jre-alpine AS runner
 WORKDIR /app
 RUN addgroup -g 1000 spring && adduser -D -u 1000 -G spring spring
 COPY --from=builder --chown=spring:spring /workspace/target/*.jar app.jar
@@ -1500,15 +1511,17 @@ export async function buildDockerImage(input: {
 on:
   push:
     branches: [main]
+permissions:
+  contents: read
 jobs:
   docker-buildx:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: docker/setup-qemu-action@68827325e0b33c7199eb31dd4e31fbe9023e06e3 # v3.0.0
+      - uses: docker/setup-buildx-action@b5ca514318bd6ebc0fb2ef15d326e8dbbf63f05b # v3.9.0
       - name: Build multi-arch (${platforms.join(', ')})
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: ${platforms.join(',')}

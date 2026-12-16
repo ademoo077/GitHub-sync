@@ -4,9 +4,19 @@ import path from 'node:path';
 
 export type OperatorRole = 'secops-lead' | 'backend-dev';
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const LEGACY_AUTH_FILE = path.join(WORKSPACES_ROOT, 'auth.json');
-const USERS_FILE = path.join(WORKSPACES_ROOT, 'users.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+
+function getLegacyAuthFile(): string {
+  return path.join(getWorkspacesRoot(), 'auth.json');
+}
+
+function getUsersFile(): string {
+  return path.join(getWorkspacesRoot(), 'users.json');
+}
 
 // Ephemeral CSPRNG fallback when SESSION_SECRET env var is not configured
 const RUNTIME_SESSION_SECRET = crypto.randomBytes(32);
@@ -116,7 +126,7 @@ function getEnvCredential(): { username: string; password: string } | null {
 
 async function readLegacyCredential(): Promise<LegacyStoredCredential | null> {
   try {
-    const raw = await fs.readFile(LEGACY_AUTH_FILE, 'utf-8');
+    const raw = await fs.readFile(getLegacyAuthFile(), 'utf-8');
     const parsed = JSON.parse(raw) as Partial<LegacyStoredCredential>;
     if (
       typeof parsed.username === 'string' &&
@@ -133,7 +143,7 @@ async function readLegacyCredential(): Promise<LegacyStoredCredential | null> {
 
 async function readUsers(): Promise<StoredUserRecord[]> {
   try {
-    const raw = await fs.readFile(USERS_FILE, 'utf-8');
+    const raw = await fs.readFile(getUsersFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       return parsed.filter(
@@ -169,8 +179,8 @@ async function readUsers(): Promise<StoredUserRecord[]> {
 }
 
 async function writeUsers(users: StoredUserRecord[]): Promise<void> {
-  await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
-  await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2), {
+  await fs.mkdir(getWorkspacesRoot(), { recursive: true });
+  await fs.writeFile(getUsersFile(), JSON.stringify(users, null, 2), {
     encoding: 'utf-8',
     mode: 0o600,
   });
@@ -345,9 +355,9 @@ export async function setupInitialOperator(
     lastLoginAt: new Date().toISOString(),
   };
 
-  await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
+  await fs.mkdir(getWorkspacesRoot(), { recursive: true });
   // Exclusive create ('wx') prevents TOCTOU race conditions on first-run bootstrap
-  await fs.writeFile(USERS_FILE, JSON.stringify([record], null, 2), {
+  await fs.writeFile(getUsersFile(), JSON.stringify([record], null, 2), {
     encoding: 'utf-8',
     mode: 0o600,
     flag: 'wx',

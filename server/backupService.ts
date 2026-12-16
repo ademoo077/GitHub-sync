@@ -7,11 +7,23 @@ import zlib from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const BACKUPS_ROOT = path.join(WORKSPACES_ROOT, '_backups');
-const ARCHIVES_DIR = path.join(BACKUPS_ROOT, 'archives');
-const TARGETS_FILE = path.join(BACKUPS_ROOT, 'targets.json');
-const HISTORY_FILE = path.join(BACKUPS_ROOT, 'history.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+function getBackupsRoot(): string {
+  return path.join(getWorkspacesRoot(), '_backups');
+}
+function getArchivesDir(): string {
+  return path.join(getBackupsRoot(), 'archives');
+}
+function getTargetsFile(): string {
+  return path.join(getBackupsRoot(), 'targets.json');
+}
+function getHistoryFile(): string {
+  return path.join(getBackupsRoot(), 'history.json');
+}
 
 export type BackupTargetType = 'postgres' | 'mysql' | 'mongodb' | 'volume';
 export type BackupScheduleFreq = 'manual' | 'hourly' | 'every-6h' | 'daily' | 'weekly';
@@ -79,7 +91,7 @@ function assertSafeIdentifier(val: string | undefined, label: string, fallback =
 }
 
 async function ensureBackupsDirs(): Promise<void> {
-  await fs.mkdir(ARCHIVES_DIR, { recursive: true });
+  await fs.mkdir(getArchivesDir(), { recursive: true });
 }
 
 async function readJson<T>(filePath: string, fallback: T): Promise<T> {
@@ -141,15 +153,15 @@ function detectDbTypeFromCompose(yamlText: string): Array<{
 }
 
 async function discoverDefaultTargets(): Promise<BackupTarget[]> {
-  const existing = await readJson<BackupTarget[]>(TARGETS_FILE, []);
+  const existing = await readJson<BackupTarget[]>(getTargetsFile(), []);
   if (existing.length > 0) return existing;
 
   const discovered: BackupTarget[] = [];
   try {
-    const entries = await fs.readdir(WORKSPACES_ROOT);
+    const entries = await fs.readdir(getWorkspacesRoot());
     for (const entry of entries) {
       if (entry.startsWith('_') || entry === 'registry.json' || entry === 'platforms.json') continue;
-      const repoDir = path.join(WORKSPACES_ROOT, entry);
+      const repoDir = path.join(getWorkspacesRoot(), entry);
       const stat = await fs.stat(repoDir).catch(() => null);
       if (!stat?.isDirectory()) continue;
 
@@ -200,7 +212,7 @@ async function discoverDefaultTargets(): Promise<BackupTarget[]> {
   }
 
   if (discovered.length > 0) {
-    await writeJson(TARGETS_FILE, discovered);
+    await writeJson(getTargetsFile(), discovered);
   }
   return discovered;
 }
@@ -209,7 +221,7 @@ export async function getBackupsOverview(): Promise<BackupsOverview> {
   await ensureBackupsDirs();
   const [targets, records, pgDump, mysqlDump, mongoDump, tar] = await Promise.all([
     discoverDefaultTargets(),
-    readJson<BackupRecord[]>(HISTORY_FILE, []),
+    readJson<BackupRecord[]>(getHistoryFile(), []),
     commandExists('pg_dump'),
     commandExists('mysqldump'),
     commandExists('mongodump'),
@@ -293,7 +305,7 @@ export async function addBackupTarget(input: {
   }
 
   const list = await discoverDefaultTargets();
-  await writeJson(TARGETS_FILE, [target, ...list]);
+  await writeJson(getTargetsFile(), [target, ...list]);
   return target;
 }
 
@@ -320,7 +332,7 @@ export async function updateBackupTarget(
     target.retentionCount = Math.min(30, Math.max(1, Number(patch.retentionCount) || 5));
   }
 
-  await writeJson(TARGETS_FILE, list);
+  await writeJson(getTargetsFile(), list);
   return target;
 }
 
@@ -328,13 +340,33 @@ export async function removeBackupTarget(id: string): Promise<void> {
   const list = await discoverDefaultTargets();
   targetPasswords.delete(id);
   await writeJson(
-    TARGETS_FILE,
+    getTargetsFile(),
     list.filter((t) => t.id !== id)
   );
 }
 
+export async function removeBackupTargetsForRepo(
+  repoId: string,
+  extraTargetIds: string[] = []
+): Promise<number> {
+  const list = await readJson<BackupTarget[]>(getTargetsFile(), []);
+  const idSet = new Set(extraTargetIds);
+  let removed = 0;
+  const remaining = list.filter((t) => {
+    const match = t.repoId === repoId || idSet.has(t.id);
+    if (match) {
+      targetPasswords.delete(t.id);
+      removed += 1;
+      return false;
+    }
+    return true;
+  });
+  await writeJson(getTargetsFile(), remaining);
+  return removed;
+}
+
 async function pruneOldBackups(targetId: string, retentionCount: number): Promise<void> {
-  const records = await readJson<BackupRecord[]>(HISTORY_FILE, []);
+  const records = await readJson<BackupRecord[]>(getHistoryFile(), []);
   const matching = records.filter((r) => r.targetId === targetId && r.status === 'success');
   if (matching.length <= retentionCount) return;
 
@@ -342,14 +374,14 @@ async function pruneOldBackups(targetId: string, retentionCount: number): Promis
   const deleteIds = new Set(toDelete.map((r) => r.id));
 
   for (const old of toDelete) {
-    const filePath = path.resolve(ARCHIVES_DIR, old.fileName);
-    if (filePath.startsWith(ARCHIVES_DIR + path.sep)) {
+    const filePath = path.resolve(getArchivesDir(), old.fileName);
+    if (filePath.startsWith(getArchivesDir() + path.sep)) {
       await fs.unlink(filePath).catch(() => {});
     }
   }
 
   await writeJson(
-    HISTORY_FILE,
+    getHistoryFile(),
     records.filter((r) => !deleteIds.has(r.id))
   );
 }
@@ -369,7 +401,7 @@ export async function runBackupNow(
   const recordId = `rec-${crypto.randomBytes(4).toString('hex')}`;
 
   let fileName = `${safeBase}-${stamp}.tar.gz`;
-  let archivePath = path.resolve(ARCHIVES_DIR, fileName);
+  let archivePath = path.resolve(getArchivesDir(), fileName);
   let mode: BackupRecord['mode'] = 'compose-snapshot';
   let note = '';
 
@@ -379,8 +411,8 @@ export async function runBackupNow(
         target.volumePathOrName || target.repoId || undefined,
         'Volume'
       );
-      const workspaceDir = path.resolve(WORKSPACES_ROOT, folderName);
-      if (!workspaceDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+      const workspaceDir = path.resolve(getWorkspacesRoot(), folderName);
+      if (!workspaceDir.startsWith(getWorkspacesRoot() + path.sep)) {
         throw new Error('Chemin volume non autorisé.');
       }
 
@@ -388,7 +420,7 @@ export async function runBackupNow(
       if (dirExists) {
         await execFileAsync(
           'tar',
-          ['-czf', archivePath, '--exclude=.git', '--exclude=node_modules', '-C', WORKSPACES_ROOT, folderName],
+          ['-czf', archivePath, '--exclude=.git', '--exclude=node_modules', '-C', getWorkspacesRoot(), folderName],
           { timeout: 30000 }
         );
         mode = 'volume-archive';
@@ -418,7 +450,7 @@ export async function runBackupNow(
             }
           );
           fileName = `${safeBase}-${stamp}.sql.gz`;
-          archivePath = path.resolve(ARCHIVES_DIR, fileName);
+          archivePath = path.resolve(getArchivesDir(), fileName);
           await fs.writeFile(archivePath, zlib.gzipSync(Buffer.from(sqlOut.stdout, 'utf-8')));
           mode = 'engine-dump';
           note = `Dump pg_dump réel de la base ${dbName} (${host}:${port}).`;
@@ -438,7 +470,7 @@ export async function runBackupNow(
             }
           );
           fileName = `${safeBase}-${stamp}.sql.gz`;
-          archivePath = path.resolve(ARCHIVES_DIR, fileName);
+          archivePath = path.resolve(getArchivesDir(), fileName);
           await fs.writeFile(archivePath, zlib.gzipSync(Buffer.from(sqlOut.stdout, 'utf-8')));
           mode = 'engine-dump';
           note = `Dump mysqldump réel de la base ${dbName} (${host}:${port}).`;
@@ -448,7 +480,7 @@ export async function runBackupNow(
         }
       } else if (target.type === 'mongodb' && (await commandExists('mongodump'))) {
         try {
-          archivePath = path.resolve(ARCHIVES_DIR, fileName);
+          archivePath = path.resolve(getArchivesDir(), fileName);
           await execFileAsync(
             'mongodump',
             ['--host', host, '--port', port, '--db', dbName, `--archive=${archivePath}`, '--gzip'],
@@ -464,7 +496,7 @@ export async function runBackupNow(
 
       if (!dumpedRealDb) {
         // Create a real verifiable .tar.gz configuration & schema snapshot of linked workspace
-        const snapTmp = path.join(BACKUPS_ROOT, `_snap_${recordId}`);
+        const snapTmp = path.join(getBackupsRoot(), `_snap_${recordId}`);
         await fs.mkdir(snapTmp, { recursive: true });
         const manifest = {
           target: {
@@ -483,8 +515,8 @@ export async function runBackupNow(
           'utf-8'
         );
         if (target.repoId) {
-          const repoDir = path.resolve(WORKSPACES_ROOT, target.repoId);
-          if (repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+          const repoDir = path.resolve(getWorkspacesRoot(), target.repoId);
+          if (repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
             for (const f of ['docker-compose.yml', 'schema.sql', 'init.sql']) {
               const src = path.join(repoDir, f);
               const content = await fs.readFile(src).catch(() => null);
@@ -519,10 +551,10 @@ export async function runBackupNow(
 
     target.lastRunAt = record.createdAt;
     target.nextRunAt = target.enabled ? computeNextRunAt(target.schedule) : null;
-    await writeJson(TARGETS_FILE, targets);
+    await writeJson(getTargetsFile(), targets);
 
-    const history = await readJson<BackupRecord[]>(HISTORY_FILE, []);
-    await writeJson(HISTORY_FILE, [record, ...history].slice(0, 200));
+    const history = await readJson<BackupRecord[]>(getHistoryFile(), []);
+    await writeJson(getHistoryFile(), [record, ...history].slice(0, 200));
     await pruneOldBackups(target.id, target.retentionCount);
 
     return record;
@@ -542,8 +574,8 @@ export async function runBackupNow(
       createdAt: new Date().toISOString(),
       note: err instanceof Error ? err.message : 'Erreur sauvegarde',
     };
-    const history = await readJson<BackupRecord[]>(HISTORY_FILE, []);
-    await writeJson(HISTORY_FILE, [errRecord, ...history].slice(0, 200));
+    const history = await readJson<BackupRecord[]>(getHistoryFile(), []);
+    await writeJson(getHistoryFile(), [errRecord, ...history].slice(0, 200));
     throw err;
   }
 }
@@ -563,14 +595,14 @@ export async function runPreDeployBackupsForRepo(repoId: string): Promise<Backup
 }
 
 export async function restoreBackup(backupId: string): Promise<{ message: string; safetyRecord?: BackupRecord }> {
-  const history = await readJson<BackupRecord[]>(HISTORY_FILE, []);
+  const history = await readJson<BackupRecord[]>(getHistoryFile(), []);
   const record = history.find((r) => r.id === backupId);
   if (!record || record.status !== 'success' || !record.fileName) {
     throw new Error('Archive de sauvegarde introuvable ou invalide.');
   }
 
-  const archivePath = path.resolve(ARCHIVES_DIR, record.fileName);
-  if (!archivePath.startsWith(ARCHIVES_DIR + path.sep)) {
+  const archivePath = path.resolve(getArchivesDir(), record.fileName);
+  if (!archivePath.startsWith(getArchivesDir() + path.sep)) {
     throw new Error('Chemin d’archive non autorisé.');
   }
 
@@ -585,8 +617,8 @@ export async function restoreBackup(backupId: string): Promise<{ message: string
 
   if (record.mode === 'volume-archive' && target?.volumePathOrName) {
     const folderName = assertSafeIdentifier(target.volumePathOrName, 'Volume');
-    const workspaceDir = path.resolve(WORKSPACES_ROOT, folderName);
-    if (!workspaceDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+    const workspaceDir = path.resolve(getWorkspacesRoot(), folderName);
+    if (!workspaceDir.startsWith(getWorkspacesRoot() + path.sep)) {
       throw new Error('Répertoire cible non autorisé.');
     }
 
@@ -595,7 +627,7 @@ export async function restoreBackup(backupId: string): Promise<{ message: string
 
     await execFileAsync(
       'tar',
-      ['-xzf', archivePath, '--no-same-owner', '-C', WORKSPACES_ROOT],
+      ['-xzf', archivePath, '--no-same-owner', '-C', getWorkspacesRoot()],
       { timeout: 30000 }
     );
     return {
@@ -605,8 +637,8 @@ export async function restoreBackup(backupId: string): Promise<{ message: string
   }
 
   // For compose-snapshot or DB dump: verify and extract to confined restore staging folder for operator inspection/import
-  const restoreStage = path.resolve(BACKUPS_ROOT, 'restored', record.id);
-  if (!restoreStage.startsWith(BACKUPS_ROOT + path.sep)) {
+  const restoreStage = path.resolve(getBackupsRoot(), 'restored', record.id);
+  if (!restoreStage.startsWith(getBackupsRoot() + path.sep)) {
     throw new Error('Répertoire de restauration non autorisé.');
   }
   await fs.mkdir(restoreStage, { recursive: true });
@@ -628,13 +660,13 @@ export async function restoreBackup(backupId: string): Promise<{ message: string
 export async function getBackupArchiveDownload(
   backupId: string
 ): Promise<{ filePath: string; fileName: string }> {
-  const history = await readJson<BackupRecord[]>(HISTORY_FILE, []);
+  const history = await readJson<BackupRecord[]>(getHistoryFile(), []);
   const record = history.find((r) => r.id === backupId);
   if (!record || record.status !== 'success' || !record.fileName) {
     throw new Error('Archive introuvable.');
   }
-  const filePath = path.resolve(ARCHIVES_DIR, record.fileName);
-  if (!filePath.startsWith(ARCHIVES_DIR + path.sep)) {
+  const filePath = path.resolve(getArchivesDir(), record.fileName);
+  if (!filePath.startsWith(getArchivesDir() + path.sep)) {
     throw new Error('Accès archive refusé.');
   }
   await fs.access(filePath);
@@ -642,17 +674,17 @@ export async function getBackupArchiveDownload(
 }
 
 export async function deleteBackupRecord(backupId: string): Promise<void> {
-  const history = await readJson<BackupRecord[]>(HISTORY_FILE, []);
+  const history = await readJson<BackupRecord[]>(getHistoryFile(), []);
   const record = history.find((r) => r.id === backupId);
   if (!record) return;
   if (record.fileName) {
-    const filePath = path.resolve(ARCHIVES_DIR, record.fileName);
-    if (filePath.startsWith(ARCHIVES_DIR + path.sep)) {
+    const filePath = path.resolve(getArchivesDir(), record.fileName);
+    if (filePath.startsWith(getArchivesDir() + path.sep)) {
       await fs.unlink(filePath).catch(() => {});
     }
   }
   await writeJson(
-    HISTORY_FILE,
+    getHistoryFile(),
     history.filter((r) => r.id !== backupId)
   );
 }

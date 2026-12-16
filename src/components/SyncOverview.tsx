@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Server,
   Sparkles,
+  Trash2,
   Unlock,
 } from 'lucide-react';
 import type { RepoStatusDetail } from '../types';
@@ -40,6 +41,7 @@ interface SyncOverviewProps {
     token?: string;
   }) => Promise<void>;
   onOpenSettings: () => void;
+  onDeleteProject?: () => void;
 }
 
 function getStateTone(stateLabel: RepoStatusDetail['stateLabel']) {
@@ -66,6 +68,7 @@ export function SyncOverview({
   onSimulateRemote,
   onLinkGithub,
   onOpenSettings,
+  onDeleteProject,
 }: SyncOverviewProps) {
   const [commitMessage, setCommitMessage] = useState('');
   const [simFile, setSimFile] = useState('README.md');
@@ -151,6 +154,16 @@ export function SyncOverview({
             >
               Paramètres de sync
             </button>
+            {onDeleteProject && (
+              <button
+                type="button"
+                onClick={onDeleteProject}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Supprimer
+              </button>
+            )}
           </div>
         </div>
 
@@ -486,6 +499,8 @@ export function SyncOverview({
                   >
                     <input
                       type="text"
+                      name="sync_link_repo_slug"
+                      autoComplete="off"
                       required
                       value={linkRepoName}
                       onChange={(e) => setLinkRepoName(e.target.value)}
@@ -495,9 +510,13 @@ export function SyncOverview({
                     <div className="flex gap-2">
                       <input
                         type="text"
+                        name="sync_link_org"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
                         value={linkOrg}
                         onChange={(e) => setLinkOrg(e.target.value)}
-                        placeholder="Org (optionnelle)"
+                        placeholder="Org (vide = compte perso)"
                         className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
                       />
                       <button
@@ -511,6 +530,10 @@ export function SyncOverview({
                     </div>
                     <input
                       type="password"
+                      name="sync_link_pat"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       value={linkToken}
                       onChange={(e) => setLinkToken(e.target.value)}
                       placeholder="PAT GitHub (optionnel si GITHUB_TOKEN actif)"

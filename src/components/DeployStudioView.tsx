@@ -43,6 +43,7 @@ import type {
   DeployTemplateInfo,
   GithubActionRunInfo,
   GithubConfigStatus,
+  GithubVerifyResult,
   GithubWorkflowFileInfo,
   MinioConfigView,
   MinioSyncLog,
@@ -63,8 +64,10 @@ import type {
 } from '../types';
 
 import { BackendGuideView, type GuideNavigateTarget } from './BackendGuideView';
+import { DeleteProjectModal } from './DeleteProjectModal';
+import { PipelineAndSecopsPanel } from './PipelineAndSecopsPanel';
 
-export type DeploySubView = 'catalog' | 'cicd' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
+export type DeploySubView = 'catalog' | 'secops' | 'cicd' | 'bluegreen' | 'vault' | 'nodes' | 'guide';
 
 interface DeployStudioViewProps {
   userRole: OperatorRole;
@@ -135,6 +138,10 @@ export function DeployStudioView({
   const [githubPrivate, setGithubPrivate] = useState(true);
   const [githubOrg, setGithubOrg] = useState('');
   const [autoGithubPat, setAutoGithubPat] = useState('');
+  const [useCustomAutoPat, setUseCustomAutoPat] = useState(false);
+  const [useCustomImportPat, setUseCustomImportPat] = useState(false);
+  const [verifyingGh, setVerifyingGh] = useState(false);
+  const [ghVerifyResult, setGhVerifyResult] = useState<GithubVerifyResult | null>(null);
   const [installDependencies, setInstallDependencies] = useState(true);
   const [deploying, setDeploying] = useState(false);
   const [lastProvisioned, setLastProvisioned] = useState<PlatformDeploymentRecord | null>(null);
@@ -143,7 +150,7 @@ export function DeployStudioView({
   const [depSearch, setDepSearch] = useState('');
   const [depFilter, setDepFilter] = useState<'all' | 'production' | 'staging' | 'remote-ssh' | 'local-docker'>('all');
   const [expandedDepId, setExpandedDepId] = useState<string | null>(null);
-  const [confirmDeleteDepId, setConfirmDeleteDepId] = useState<string | null>(null);
+  const [deleteTargetDep, setDeleteTargetDep] = useState<PlatformDeploymentRecord | null>(null);
 
   // Quick GitHub Publish for existing deployed sandbox projects
   const [linkingDepId, setLinkingDepId] = useState<string | null>(null);
@@ -151,6 +158,7 @@ export function DeployStudioView({
   const [linkOrg, setLinkOrg] = useState('');
   const [linkPrivate, setLinkPrivate] = useState(true);
   const [linkToken, setLinkToken] = useState('');
+  const [useCustomLinkPat, setUseCustomLinkPat] = useState(false);
   const [linkingBusy, setLinkingBusy] = useState(false);
 
   // Blue/Green & Hardening actions
@@ -382,8 +390,10 @@ export function DeployStudioView({
     try {
       const effectiveToken =
         sourceMode === 'github'
-          ? githubToken.trim() || undefined
-          : createGithubRepo && autoGithubPat.trim()
+          ? useCustomImportPat || !githubStatus?.envTokenConfigured
+            ? githubToken.trim() || undefined
+            : undefined
+          : createGithubRepo && (useCustomAutoPat || !githubStatus?.envTokenConfigured) && autoGithubPat.trim()
           ? autoGithubPat.trim()
           : undefined;
       const parsedPort = depPortInput.trim() ? Number(depPortInput.trim()) : undefined;
@@ -429,6 +439,9 @@ export function DeployStudioView({
       setGithubRepoName('');
       setGithubOrg('');
       setAutoGithubPat('');
+      setUseCustomAutoPat(false);
+      setUseCustomImportPat(false);
+      setGhVerifyResult(null);
       setDepHealthUrl('');
       await Promise.all([loadCoreData(), onRefreshRepos()]);
       onNotify(
@@ -440,6 +453,77 @@ export function DeployStudioView({
       onNotify(err instanceof Error ? err.message : 'Échec du déploiement', true);
     } finally {
       setDeploying(false);
+    }
+  };
+
+  const handleStartE2ePipeline = async () => {
+    if (sourceMode !== 'template') {
+      onNotify('Le pipeline E2E 7 étapes est disponible pour les modèles de stack.', true);
+      return;
+    }
+    if (!depName.trim() || !depDomain.trim()) {
+      onNotify('Nom de la plateforme et domaine requis.', true);
+      return;
+    }
+    setDeploying(true);
+    try {
+      const parsedPort = depPortInput.trim() ? Number(depPortInput.trim()) : undefined;
+      const { pipeline } = await api.startPipeline({
+        name: depName.trim(),
+        domain: depDomain.trim(),
+        templateId: selectedTemplate,
+        environment: depEnv,
+        nodeId: depNodeId,
+        proxyEngine: depProxy,
+        appPort: parsedPort && Number.isFinite(parsedPort) ? parsedPort : undefined,
+        cpuLimit: depCpu,
+        memoryLimitMb: depMemMb,
+        hardenRuntime: depHarden,
+        installDependencies,
+        githubRepoName: githubRepoName.trim() || suggestedSlug || undefined,
+        githubPrivate,
+        githubOrg: githubOrg.trim() || undefined,
+        branch: 'main',
+      });
+      await Promise.all([loadCoreData(), onRefreshRepos()]);
+      onChangeSubView('secops');
+      onNotify(
+        pipeline.status === 'failed'
+          ? `Pipeline E2E interrompu à l’étape ${pipeline.failedStep} — consultez l’onglet Pipeline E2E & SecOps pour reprendre.`
+          : `Pipeline E2E terminé (${pipeline.status}) pour ${pipeline.config.name}.`,
+        pipeline.status === 'failed'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Échec lancement pipeline E2E', true);
+    } finally {
+      setDeploying(false);
+    }
+  };
+
+  const handleVerifyGithub = async (customToken?: string, orgOverride?: string) => {
+    setVerifyingGh(true);
+    try {
+      const res = await api.verifyGithubConnection({
+        token: customToken?.trim() || undefined,
+        org: orgOverride?.trim() || undefined,
+      });
+      setGhVerifyResult(res);
+      if (!res.valid) {
+        onNotify(res.message, true);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Vérification GitHub impossible';
+      setGhVerifyResult({
+        valid: false,
+        username: null,
+        scopes: [],
+        orgs: [],
+        orgAccessible: null,
+        message: msg,
+      });
+      onNotify(msg, true);
+    } finally {
+      setVerifyingGh(false);
     }
   };
 
@@ -455,10 +539,11 @@ export function DeployStudioView({
         description: `Plateforme ${dep.name} (${dep.domain}) — SecOps & Git Sync`,
         privateRepo: linkPrivate,
         org: linkOrg.trim() || undefined,
-        token: linkToken.trim() || undefined,
+        token: useCustomLinkPat || !githubStatus?.envTokenConfigured ? linkToken.trim() || undefined : undefined,
       });
       setLinkingDepId(null);
       setLinkToken('');
+      setUseCustomLinkPat(false);
       await Promise.all([loadCoreData(), onRefreshRepos()]);
       onNotify(`Projet ${dep.name} publié sur GitHub : ${res.htmlUrl}`);
     } catch (err) {
@@ -493,18 +578,6 @@ export function DeployStudioView({
       onNotify(err instanceof Error ? err.message : 'Rollback impossible', true);
     } finally {
       setBusyDeployId(null);
-    }
-  };
-
-  const handleDeleteDeployment = async (id: string) => {
-    try {
-      await api.removeDeployment(id);
-      setConfirmDeleteDepId(null);
-      if (lastProvisioned?.id === id) setLastProvisioned(null);
-      await loadCoreData();
-      onNotify('Fiche de déploiement et route proxy associées retirées.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Suppression impossible', true);
     }
   };
 
@@ -839,14 +912,15 @@ export function DeployStudioView({
   };
 
   const subTabs: Array<{ key: DeploySubView; label: string; icon: typeof Rocket }> = [
-    { key: 'catalog', label: 'Déploiement 1-Clic', icon: Rocket },
-    { key: 'cicd', label: 'CI/CD & Previews PR', icon: GitPullRequest },
-    { key: 'bluegreen', label: 'Blue/Green & Durcissement', icon: ArrowRightLeft },
-    { key: 'vault', label: 'Coffre .env & Anti-Fuite', icon: Lock },
+    { key: 'catalog', label: 'Déploiement', icon: Rocket },
+    { key: 'secops', label: 'Pipeline E2E & SecOps', icon: ShieldCheck },
+    { key: 'cicd', label: 'CI/CD & Previews', icon: GitPullRequest },
+    { key: 'bluegreen', label: 'Blue/Green', icon: ArrowRightLeft },
+    { key: 'vault', label: 'Coffre .env', icon: Lock },
     ...(isSecOpsLead
-      ? [{ key: 'nodes' as const, label: 'Multi-Serveurs & MinIO S3', icon: Server }]
+      ? [{ key: 'nodes' as const, label: 'Serveurs & S3', icon: Server }]
       : []),
-    { key: 'guide', label: 'Guide & Vérification', icon: BookOpen },
+    { key: 'guide', label: 'Guide Dev', icon: BookOpen },
   ];
 
   const hardenedCount = hardeningItems.filter((i) => i.score === 100).length;
@@ -943,8 +1017,8 @@ export function DeployStudioView({
           </div>
         </div>
 
-        {/* Sub-navigation bar (horizontally scrollable on narrow screens) */}
-        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 flex max-w-full overflow-x-auto gap-1.5 pb-1">
+        {/* Sub-navigation bar (clean responsive wrap without horizontal scrollbar) */}
+        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center gap-1.5">
           {subTabs.map(({ key, label, icon: Icon }) => {
             const active = subView === key;
             return (
@@ -952,7 +1026,7 @@ export function DeployStudioView({
                 key={key}
                 type="button"
                 onClick={() => onChangeSubView(key)}
-                className={`inline-flex items-center gap-2 px-3.5 min-h-[40px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-cyan-600 text-white shadow-sm'
                     : 'bg-slate-100/90 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800/70'
@@ -1011,7 +1085,7 @@ export function DeployStudioView({
               <div className="space-y-3.5">
                 {/* Interactive Catalog Filters */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex max-w-full overflow-x-auto items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
                         { id: 'all', label: 'Toutes' },
@@ -1103,41 +1177,108 @@ export function DeployStudioView({
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F]">
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    URL du dépôt GitHub (HTTPS)
-                  </label>
-                  <input
-                    type="url"
-                    required={sourceMode === 'github'}
-                    placeholder="https://github.com/wilaya-alger/portail-service"
-                    value={githubUrl}
-                    onChange={(e) => setGithubUrl(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Branche &amp; Jeton PAT (optionnel)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={githubBranch}
-                      onChange={(e) => setGithubBranch(e.target.value)}
-                      placeholder="main"
-                      className="w-24 px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
-                    />
-                    <input
-                      type="password"
-                      value={githubToken}
-                      onChange={(e) => setGithubToken(e.target.value)}
-                      placeholder="ghp_... (si privé)"
-                      className="flex-1 min-w-0 px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
-                    />
+              <div className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                    {githubStatus?.envTokenConfigured ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span>
+                          Jeton serveur actif
+                          {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <span>Aucun jeton GITHUB_TOKEN serveur (dépôt public sans PAT ou saisir un PAT ci-dessous)</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {githubStatus?.envTokenConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseCustomImportPat((v) => !v);
+                          setGithubToken('');
+                        }}
+                        className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                      >
+                        {useCustomImportPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={verifyingGh}
+                      onClick={() =>
+                        void handleVerifyGithub(
+                          useCustomImportPat || !githubStatus?.envTokenConfigured ? githubToken : undefined
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
+                      <span>{verifyingGh ? 'Test...' : 'Tester GitHub'}</span>
+                    </button>
                   </div>
                 </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      URL ou raccourci GitHub (HTTPS, SSH ou propriétaire/dépôt)
+                    </label>
+                    <input
+                      type="text"
+                      name="gh_import_url"
+                      autoComplete="off"
+                      required={sourceMode === 'github'}
+                      placeholder="https://github.com/ademoo077/mon-projet ou ademoo077/mon-projet"
+                      value={githubUrl}
+                      onChange={(e) => setGithubUrl(e.target.value)}
+                      className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Branche {(useCustomImportPat || !githubStatus?.envTokenConfigured) ? '& Jeton PAT' : ''}
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        name="gh_import_branch"
+                        autoComplete="off"
+                        value={githubBranch}
+                        onChange={(e) => setGithubBranch(e.target.value)}
+                        placeholder="main"
+                        className={`${
+                          useCustomImportPat || !githubStatus?.envTokenConfigured ? 'w-24' : 'w-full'
+                        } px-2.5 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono`}
+                      />
+                      {(useCustomImportPat || !githubStatus?.envTokenConfigured) && (
+                        <input
+                          type="password"
+                          name="gh_import_pat"
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          value={githubToken}
+                          onChange={(e) => setGithubToken(e.target.value)}
+                          placeholder="ghp_... (si privé)"
+                          className="flex-1 min-w-0 px-2.5 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {ghVerifyResult && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-[11px] font-mono ${
+                      ghVerifyResult.valid
+                        ? 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-200'
+                        : 'border-red-300 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/20 text-red-800 dark:text-red-200'
+                    }`}
+                  >
+                    {ghVerifyResult.message}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1334,40 +1475,127 @@ export function DeployStudioView({
 
                   {createGithubRepo && (
                     <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-3">
-                      {githubStatus?.envTokenConfigured && (
-                        <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            Jeton serveur GITHUB_TOKEN actif
-                            {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''} — PAT manuel optionnel
-                          </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+                          {githubStatus?.envTokenConfigured ? (
+                            <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Jeton serveur GITHUB_TOKEN actif
+                                {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-amber-700 dark:text-amber-300">
+                              Aucun GITHUB_TOKEN serveur — saisissez un PAT avec scope repo
+                            </span>
+                          )}
                         </div>
-                      )}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {githubStatus?.envTokenConfigured && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUseCustomAutoPat((v) => !v);
+                                setAutoGithubPat('');
+                              }}
+                              className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                            >
+                              {useCustomAutoPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={verifyingGh}
+                            onClick={() =>
+                              void handleVerifyGithub(
+                                useCustomAutoPat || !githubStatus?.envTokenConfigured ? autoGithubPat : undefined,
+                                githubOrg
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
+                            <span>{verifyingGh ? 'Vérification...' : 'Tester connexion GitHub'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                             Nom du dépôt GitHub
                           </label>
                           <input
                             type="text"
+                            name="gh_new_repo_slug"
+                            autoComplete="off"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
                             value={githubRepoName}
                             onChange={(e) => setGithubRepoName(e.target.value)}
                             placeholder={suggestedSlug || 'mon-projet-backend'}
                             className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
                           />
+                          <div className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            github.com/{githubOrg.trim().replace(/^@/, '') || githubStatus?.githubUsername || 'compte'}/
+                            {(githubRepoName.trim() || suggestedSlug || 'nouveau-projet')
+                              .toLowerCase()
+                              .replace(/[^a-z0-9._-]+/g, '-')
+                              .replace(/^-+|-+$/g, '')}
+                          </div>
                         </div>
+
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            Organisation (optionnelle)
+                            Propriétaire / Organisation (optionnel)
                           </label>
                           <input
                             type="text"
+                            name="secops_gh_org_target"
+                            autoComplete="off"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
                             value={githubOrg}
                             onChange={(e) => setGithubOrg(e.target.value)}
-                            placeholder="Compte personnel si vide"
+                            placeholder={
+                              githubStatus?.githubUsername
+                                ? `Vide = compte personnel (@${githubStatus.githubUsername})`
+                                : 'Vide = compte personnel'
+                            }
                             className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
                           />
+                          {githubStatus?.orgs && githubStatus.orgs.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setGithubOrg('')}
+                                className={`px-2 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
+                                  !githubOrg.trim()
+                                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                @{githubStatus.githubUsername || 'perso'}
+                              </button>
+                              {githubStatus.orgs.map((o) => (
+                                <button
+                                  key={o}
+                                  type="button"
+                                  onClick={() => setGithubOrg(o)}
+                                  className={`px-2 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
+                                    githubOrg.trim().toLowerCase() === o.toLowerCase()
+                                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {o}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
+
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                             Visibilité
@@ -1385,24 +1613,60 @@ export function DeployStudioView({
                             {githubPrivate ? 'Dépôt Privé' : 'Dépôt Public'}
                           </button>
                         </div>
+                      </div>
+
+                      {(!githubStatus?.envTokenConfigured || useCustomAutoPat) && (
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            Jeton GitHub (PAT)
+                            Jeton GitHub (PAT avec scope <code>repo</code>)
                           </label>
                           <input
                             type="password"
+                            name="gh_auto_pat_custom"
+                            autoComplete="new-password"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
                             required={!githubStatus?.envTokenConfigured}
                             value={autoGithubPat}
                             onChange={(e) => setAutoGithubPat(e.target.value)}
-                            placeholder={
-                              githubStatus?.envTokenConfigured
-                                ? 'GITHUB_TOKEN serveur actif'
-                                : 'github_pat_... (scope repo)'
-                            }
+                            placeholder="github_pat_... ou ghp_... (mémoire serveur uniquement)"
                             className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
                           />
                         </div>
-                      </div>
+                      )}
+
+                      {ghVerifyResult && (
+                        <div className="space-y-1.5">
+                          <div
+                            className={`px-3 py-2 rounded-lg border text-[11px] font-mono ${
+                              ghVerifyResult.valid && ghVerifyResult.orgAccessible !== false
+                                ? 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-200'
+                                : 'border-red-300 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/20 text-red-800 dark:text-red-200'
+                            }`}
+                          >
+                            {ghVerifyResult.message}
+                          </div>
+                          {ghVerifyResult.capabilities && ghVerifyResult.capabilities.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                              {ghVerifyResult.capabilities.map((cap) => (
+                                <span
+                                  key={cap.capability}
+                                  title={cap.detail}
+                                  className={`px-2 py-0.5 rounded border ${
+                                    cap.status === 'granted'
+                                      ? 'border-emerald-300 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                                      : cap.status === 'missing'
+                                      ? 'border-red-300 dark:border-red-900 text-red-700 dark:text-red-300'
+                                      : 'border-amber-300 dark:border-amber-900 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {cap.label}: {cap.status === 'granted' ? 'OK' : cap.status === 'missing' ? 'MANQUANT' : 'N/C'}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1439,20 +1703,33 @@ export function DeployStudioView({
                   </label>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={deploying}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 min-h-[42px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <Rocket className="w-4 h-4" />
-                  <span>
-                    {deploying
-                      ? 'Scaffolding & déploiement...'
-                      : createGithubRepo && sourceMode === 'template'
-                      ? 'Créer sur GitHub & Déployer'
-                      : 'Déployer la plateforme en 1 clic'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  {sourceMode === 'template' && (
+                    <button
+                      type="button"
+                      disabled={deploying}
+                      onClick={() => void handleStartE2ePipeline()}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 min-h-[42px] text-xs font-semibold rounded-lg border border-cyan-500/40 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-950/50 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Lancer Pipeline E2E (7 étapes)</span>
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={deploying}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 min-h-[42px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <Rocket className="w-4 h-4" />
+                    <span>
+                      {deploying
+                        ? 'Scaffolding & déploiement...'
+                        : createGithubRepo && sourceMode === 'template'
+                        ? 'Créer sur GitHub & Déployer'
+                        : 'Déployer la plateforme en 1 clic'}
+                    </span>
+                  </button>
+                </div>
               </div>
             </form>
           </section>
@@ -1664,7 +1941,7 @@ export function DeployStudioView({
 
             {deployments.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex max-w-full overflow-x-auto items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
                       { id: 'all', label: 'Tous' },
@@ -1720,7 +1997,6 @@ export function DeployStudioView({
                       : null);
                   const isLinkingThis = linkingDepId === dep.id;
                   const isExpanded = expandedDepId === dep.id;
-                  const isConfirmingDelete = confirmDeleteDepId === dep.id;
                   const effectiveWsPath =
                     dep.workspacePath ||
                     linkedRepo?.repo.workspacePath ||
@@ -1783,33 +2059,15 @@ export function DeployStudioView({
                               <span>Publier sur GitHub</span>
                             </button>
                           )}
-                          {isConfirmingDelete ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteDeployment(dep.id)}
-                                className="px-2.5 min-h-[34px] text-xs font-semibold rounded-md bg-red-600 hover:bg-red-500 text-white cursor-pointer"
-                              >
-                                Confirmer
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteDepId(null)}
-                                className="px-2 min-h-[34px] text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] cursor-pointer"
-                              >
-                                Annuler
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteDepId(dep.id)}
-                              aria-label={`Supprimer ${dep.name}`}
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTargetDep(dep)}
+                            title={`Supprimer ${dep.name}`}
+                            aria-label={`Supprimer ${dep.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -1882,12 +2140,26 @@ export function DeployStudioView({
 
                       {isLinkingThis && (
                         <div className="p-3 rounded-lg border border-cyan-500/30 bg-white dark:bg-[#0C121D] space-y-2.5">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            Créer le dépôt GitHub et pousser {dep.name}
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            <span>Créer le dépôt GitHub et pousser {dep.name}</span>
+                            {githubStatus?.envTokenConfigured && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUseCustomLinkPat((v) => !v);
+                                  setLinkToken('');
+                                }}
+                                className="text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                              >
+                                {useCustomLinkPat ? 'Utiliser jeton serveur' : 'Autre PAT'}
+                              </button>
+                            )}
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <input
                               type="text"
+                              name="gh_link_repo_slug"
+                              autoComplete="off"
                               value={linkRepoName}
                               onChange={(e) => setLinkRepoName(e.target.value)}
                               placeholder="nom-du-depot"
@@ -1895,9 +2167,16 @@ export function DeployStudioView({
                             />
                             <input
                               type="text"
+                              name="gh_link_org"
+                              autoComplete="off"
+                              data-lpignore="true"
                               value={linkOrg}
                               onChange={(e) => setLinkOrg(e.target.value)}
-                              placeholder="Org (optionnelle)"
+                              placeholder={
+                                githubStatus?.githubUsername
+                                  ? `Perso (@${githubStatus.githubUsername})`
+                                  : 'Org (optionnelle)'
+                              }
                               className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
                             />
                           </div>
@@ -1910,22 +2189,24 @@ export function DeployStudioView({
                               {linkPrivate ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                               {linkPrivate ? 'Privé' : 'Public'}
                             </button>
-                            <input
-                              type="password"
-                              value={linkToken}
-                              onChange={(e) => setLinkToken(e.target.value)}
-                              placeholder={
-                                githubStatus?.envTokenConfigured
-                                  ? 'GITHUB_TOKEN serveur actif (ou PAT)'
-                                  : 'PAT GitHub (scope repo)'
-                              }
-                              className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
-                            />
+                            {(!githubStatus?.envTokenConfigured || useCustomLinkPat) && (
+                              <input
+                                type="password"
+                                name="gh_link_pat"
+                                autoComplete="new-password"
+                                data-lpignore="true"
+                                data-1p-ignore="true"
+                                value={linkToken}
+                                onChange={(e) => setLinkToken(e.target.value)}
+                                placeholder="PAT GitHub (scope repo)"
+                                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
+                              />
+                            )}
                             <button
                               type="button"
                               disabled={linkingBusy}
                               onClick={() => handleLinkDepToGithub(dep)}
-                              className="px-3 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 cursor-pointer"
+                              className="ml-auto px-3 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 cursor-pointer"
                             >
                               {linkingBusy ? 'Publication...' : 'Créer & Push'}
                             </button>
@@ -2014,6 +2295,15 @@ export function DeployStudioView({
             )}
           </section>
         </div>
+      ) : effectiveSubView === 'secops' ? (
+        <PipelineAndSecopsPanel
+          userRole={userRole}
+          repos={repos}
+          onRefreshRepos={async () => {
+            await Promise.all([loadCoreData(), onRefreshRepos()]);
+          }}
+          onNotify={onNotify}
+        />
       ) : effectiveSubView === 'cicd' ? (
         <div className="space-y-6">
           {/* GitHub Actions CI/CD Workflow Generator & Real Runs */}
@@ -2538,33 +2828,15 @@ export function DeployStudioView({
                               Basculer slot précédent
                             </button>
                           )}
-                          {confirmDeleteDepId === dep.id ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteDeployment(dep.id)}
-                                className="px-2.5 min-h-[38px] text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white cursor-pointer"
-                              >
-                                Confirmer
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteDepId(null)}
-                                className="px-2.5 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-                              >
-                                Annuler
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteDepId(dep.id)}
-                              aria-label="Retirer"
-                              className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTargetDep(dep)}
+                            title={`Supprimer ${dep.name}`}
+                            aria-label={`Supprimer ${dep.name}`}
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </div>
 
@@ -3384,6 +3656,31 @@ export function DeployStudioView({
           </section>
         </div>
       )}
+
+      <DeleteProjectModal
+        target={
+          deleteTargetDep
+            ? {
+                mode: 'deployment',
+                deployment: deleteTargetDep,
+                linkedRepo: repos.find((r) => r.repo.id === deleteTargetDep.repoId) || null,
+              }
+            : null
+        }
+        githubStatus={githubStatus}
+        onClose={() => setDeleteTargetDep(null)}
+        onDeleted={async (_res, deletedRepoId) => {
+          if (
+            lastProvisioned &&
+            (lastProvisioned.id === deleteTargetDep?.id || lastProvisioned.repoId === deletedRepoId)
+          ) {
+            setLastProvisioned(null);
+          }
+          setDeleteTargetDep(null);
+          await Promise.all([loadCoreData(), onRefreshRepos()]);
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

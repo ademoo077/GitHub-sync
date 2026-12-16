@@ -3,15 +3,32 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { addBackupTarget, runPreDeployBackupsForRepo } from './backupService.ts';
-import { detectRepoStackHint, generateCiCdWorkflowYaml } from './cicdPreviewService.ts';
+import {
+  addBackupTarget,
+  removeBackupTargetsForRepo,
+  runPreDeployBackupsForRepo,
+} from './backupService.ts';
+import {
+  destroyPreviewEnvironment,
+  detectRepoStackHint,
+  generateCiCdWorkflowYaml,
+  generateDependabotYaml,
+  listPreviewEnvironments,
+} from './cicdPreviewService.ts';
 import { getDockerfilePreset, type TargetArch } from './dockerService.ts';
 import {
   materializeRuntimeEnvFile,
+  purgeRepoVaults,
   setVaultEntry,
   type VaultEnvironment,
 } from './envVaultService.ts';
-import { addRepo, commitAndPushWorkspace } from './gitService.ts';
+import {
+  addRepo,
+  commitAndPushWorkspace,
+  deleteGithubRepository,
+  getRepoInternalContext,
+  removeRepo,
+} from './gitService.ts';
 import { addProxyRoute, removeProxyRoute, updateProxyRouteUpstream } from './infraNetworkService.ts';
 import {
   execRemoteSshCommand,
@@ -23,37 +40,31 @@ import {
   type ServerNode,
 } from './nodesAndStorageService.ts';
 import { addPlatform, removePlatform, validateExternalPlatformUrl } from './securityService.ts';
+import { scaffoldStackFiles } from './templates/stackScaffolder.ts';
+import {
+  getTemplateById,
+  STACK_TEMPLATES,
+  type DeployTemplateInfo,
+  type StackTemplateId,
+} from './templates/stackTemplates.ts';
+
+export type { DeployTemplateInfo, StackTemplateId };
 
 const execFileAsync = promisify(execFile);
-
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const INFRA_DIR = path.join(WORKSPACES_ROOT, '_infra');
-const DEPLOYMENTS_FILE = path.join(INFRA_DIR, 'deployments.json');
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
-export type StackTemplateId =
-  | 'nestjs-node'
-  | 'nextjs-node'
-  | 'python-fastapi'
-  | 'go-microservice'
-  | 'java-springboot'
-  | 'laravel-php'
-  | 'postgres-redis'
-  | 'wordpress-hardened';
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
 
-export interface DeployTemplateInfo {
-  id: StackTemplateId;
-  name: string;
-  stackLabel: string;
-  description: string;
-  defaultPort: number;
-  healthPath: string;
-  dbEngine: 'postgres' | 'mysql' | 'none';
-  recommendedCpu: string;
-  recommendedMemoryMb: number;
-  runtimeImage: string;
-  technologies: string[];
-  targetArchitectures: TargetArch[];
+function getInfraDir(): string {
+  return path.join(getWorkspacesRoot(), '_infra');
+}
+
+function getDeploymentsFile(): string {
+  return path.join(getInfraDir(), 'deployments.json');
 }
 
 export interface BlueGreenStep {
@@ -116,124 +127,9 @@ export interface RuntimeHardeningReportItem {
   missingLabels: string[];
 }
 
-const TEMPLATES: DeployTemplateInfo[] = [
-  {
-    id: 'nestjs-node',
-    name: 'NestJS 11 / API TypeScript',
-    stackLabel: 'Node 22 LTS + TypeScript 5.8 + PostgreSQL 17 + Redis 7.4',
-    description: 'Architecture modulaire NestJS 11 (Swagger OpenAPI, Prisma 6, ValidationPipe), cache Redis et build multi-arch.',
-    defaultPort: 3000,
-    healthPath: '/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'node:22-alpine',
-    technologies: ['NestJS 11', 'TypeScript 5.8', 'Prisma 6', 'PostgreSQL 17', 'Redis 7.4'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'laravel-php',
-    name: 'Laravel 12 / PHP 8.4',
-    stackLabel: 'PHP-FPM 8.4 + Laravel 12 + MariaDB 11.4 + Redis 7.4',
-    description: 'Squelette Laravel 12 complet (Composer, Artisan, Sanctum 4, migrations, Vite 6 + Tailwind v4) durci derrière Nginx.',
-    defaultPort: 8000,
-    healthPath: '/api/health',
-    dbEngine: 'mysql',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'php:8.4-fpm-alpine',
-    technologies: ['Laravel 12', 'PHP 8.4', 'Sanctum 4', 'MariaDB 11.4', 'Redis 7.4'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'nextjs-node',
-    name: 'Next.js 15 / React 19 Full-Stack',
-    stackLabel: 'Node 22 LTS + React 19 + Tailwind v4 + PostgreSQL 17',
-    description: 'Portail web SSR/App Router Next.js 15 standalone avec Tailwind CSS v4, /api/health natif et PostgreSQL 17.',
-    defaultPort: 3000,
-    healthPath: '/api/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'node:22-alpine',
-    technologies: ['Next.js 15', 'React 19', 'Tailwind v4', 'Node 22 LTS', 'PostgreSQL 17'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'python-fastapi',
-    name: 'Python 3.13 / FastAPI 0.115',
-    stackLabel: 'Python 3.13 + Uvicorn 0.34 + Alembic + PostgreSQL 17',
-    description: 'Microservice API REST async FastAPI avec Pydantic v2, SQLAlchemy 2, Alembic, pytest et worker non-root.',
-    defaultPort: 8000,
-    healthPath: '/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'python:3.13-slim',
-    technologies: ['FastAPI 0.115', 'Python 3.13', 'SQLAlchemy 2', 'PostgreSQL 17', 'Redis 7.4'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'go-microservice',
-    name: 'Go 1.24 Microservice',
-    stackLabel: 'Go 1.24 Distroless + PostgreSQL 17 + Redis 7.4',
-    description: 'Binaire statique haute performance Go 1.24 (slog, graceful shutdown) compilé multi-arch sur Distroless.',
-    defaultPort: 8080,
-    healthPath: '/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '0.5',
-    recommendedMemoryMb: 512,
-    runtimeImage: 'gcr.io/distroless/static-debian12:nonroot',
-    technologies: ['Go 1.24', 'Distroless', 'slog', 'PostgreSQL 17', 'ARM64'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64', 'linux/arm/v7'],
-  },
-  {
-    id: 'java-springboot',
-    name: 'Java 21 / Spring Boot 3.4',
-    stackLabel: 'JDK 21 LTS + Spring Boot 3.4 + Flyway + PostgreSQL 17',
-    description: 'Backend entreprise JVM 21 LTS avec Spring Web, Actuator, OpenAPI 3, Flyway et Maven multi-stage.',
-    defaultPort: 8080,
-    healthPath: '/actuator/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '2.0',
-    recommendedMemoryMb: 2048,
-    runtimeImage: 'eclipse-temurin:21-jre-alpine',
-    technologies: ['Spring Boot 3.4', 'Java 21 LTS', 'Flyway', 'Actuator', 'PostgreSQL 17'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'postgres-redis',
-    name: 'PostgreSQL 17 + Redis 7.4',
-    stackLabel: 'Cluster Données Souverain',
-    description: 'Socle base de données relationnelle PostgreSQL 17 + cache Redis 7.4 sur réseau interne isolé.',
-    defaultPort: 5432,
-    healthPath: '/health',
-    dbEngine: 'postgres',
-    recommendedCpu: '2.0',
-    recommendedMemoryMb: 2048,
-    runtimeImage: 'postgres:17-alpine',
-    technologies: ['PostgreSQL 17', 'Redis 7.4', 'Réseau Isolé'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-  {
-    id: 'wordpress-hardened',
-    name: 'WordPress 6.7 Durci',
-    stackLabel: 'WP 6.7 PHP 8.4 Non-Root + MariaDB 11.4',
-    description: 'Site institutionnel WordPress 6.7 durci (cap_drop ALL, en-têtes CSP/HSTS, DB isolée et backup auto).',
-    defaultPort: 8080,
-    healthPath: '/wp-login.php',
-    dbEngine: 'mysql',
-    recommendedCpu: '1.0',
-    recommendedMemoryMb: 1024,
-    runtimeImage: 'wordpress:6-php8.4-fpm-alpine',
-    technologies: ['WordPress 6.7', 'PHP 8.4', 'MariaDB 11.4', 'CSP/HSTS'],
-    targetArchitectures: ['linux/amd64', 'linux/arm64'],
-  },
-];
-
 async function readDeployments(): Promise<PlatformDeploymentRecord[]> {
   try {
-    const raw = await fs.readFile(DEPLOYMENTS_FILE, 'utf-8');
+    const raw = await fs.readFile(getDeploymentsFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -242,19 +138,19 @@ async function readDeployments(): Promise<PlatformDeploymentRecord[]> {
 }
 
 async function writeDeployments(items: PlatformDeploymentRecord[]): Promise<void> {
-  await fs.mkdir(INFRA_DIR, { recursive: true });
-  await fs.writeFile(DEPLOYMENTS_FILE, JSON.stringify(items, null, 2), 'utf-8');
+  await fs.mkdir(getInfraDir(), { recursive: true });
+  await fs.writeFile(getDeploymentsFile(), JSON.stringify(items, null, 2), 'utf-8');
 }
 
 export function listDeployTemplates(): DeployTemplateInfo[] {
-  return TEMPLATES;
+  return STACK_TEMPLATES;
 }
 
 export async function listDeployments(): Promise<PlatformDeploymentRecord[]> {
   return readDeployments();
 }
 
-function getUsedPortsOnNode(
+export function getUsedPortsOnNode(
   nodeId: string,
   deployments: PlatformDeploymentRecord[]
 ): Set<number> {
@@ -269,7 +165,7 @@ function getUsedPortsOnNode(
   return used;
 }
 
-function allocateAvailableAppPort(
+export function allocateAvailableAppPort(
   nodeId: string,
   preferredPort: number,
   deployments: PlatformDeploymentRecord[]
@@ -302,7 +198,7 @@ export async function suggestNextAppPort(
   };
 }
 
-function buildComposeFile(opts: {
+export function buildComposeFile(opts: {
   slug: string;
   template: DeployTemplateInfo;
   domain: string;
@@ -341,7 +237,7 @@ function buildComposeFile(opts: {
   const dbService =
     template.dbEngine === 'postgres'
       ? `  db:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
 ${hardenRuntime ? '    user: "70:70"\n    security_opt:\n      - no-new-privileges:true\n    cap_drop:\n      - ALL' : ''}
     environment:
@@ -395,7 +291,7 @@ ${hardenRuntime ? '    security_opt:\n      - no-new-privileges:true\n    cap_dr
   const isDbOnly = template.id === 'postgres-redis';
   const appBlock = isDbOnly
     ? `  redis:
-    image: redis:7.4-alpine
+    image: redis:8.2-alpine
     restart: unless-stopped
 ${hardenBlock}
     command: ["redis-server", "--requirepass", "\${REDIS_PASSWORD}", "--appendonly", "yes"]
@@ -448,7 +344,7 @@ volumes:
 ${isDbOnly ? '  redis_data:\n' : ''}`;
 }
 
-function buildNginxConf(
+export function buildNginxConf(
   domain: string,
   port: number,
   slug = 'app',
@@ -493,7 +389,7 @@ server {
 `;
 }
 
-function buildTraefikDynamicYaml(
+export function buildTraefikDynamicYaml(
   domain: string,
   port: number,
   slug: string,
@@ -518,7 +414,7 @@ function buildTraefikDynamicYaml(
 `;
 }
 
-function buildGreenOverrideCompose(opts: {
+export function buildGreenOverrideCompose(opts: {
   slug: string;
   runtimeImage: string;
   port: number;
@@ -768,971 +664,9 @@ async function applyProxySwitchAndReload(opts: {
   };
 }
 
-async function writeScaffoldFile(repoDir: string, relPath: string, content: string): Promise<void> {
-  const fullPath = path.join(repoDir, relPath);
-  await fs.mkdir(path.dirname(fullPath), { recursive: true });
-  await fs.writeFile(fullPath, content, 'utf-8');
-}
+// Scaffolding complet des stacks délégué à ./templates/stackScaffolder.ts
 
-async function scaffoldStackFiles(opts: {
-  repoDir: string;
-  name: string;
-  slug: string;
-  domain: string;
-  template: DeployTemplateInfo;
-}): Promise<string[]> {
-  const { repoDir, name, slug, domain, template } = opts;
-  const created: string[] = [];
-
-  const write = async (relPath: string, content: string) => {
-    await writeScaffoldFile(repoDir, relPath, content);
-    created.push(relPath);
-  };
-
-  if (template.id === 'nestjs-node') {
-    await write(
-      'package.json',
-      JSON.stringify(
-        {
-          name: slug,
-          version: '1.0.0',
-          description: `${name} — API NestJS 11 (Cellule Technique de Numérisation · Wilaya d'Alger)`,
-          private: true,
-          scripts: {
-            build: 'nest build',
-            start: 'node dist/main.js',
-            'start:dev': 'nest start --watch',
-            'start:prod': 'node dist/main.js',
-            'prisma:generate': 'prisma generate',
-            'prisma:migrate': 'prisma migrate deploy',
-          },
-          dependencies: {
-            '@nestjs/common': '^11.0.12',
-            '@nestjs/config': '^4.0.2',
-            '@nestjs/core': '^11.0.12',
-            '@nestjs/platform-express': '^11.0.12',
-            '@nestjs/swagger': '^11.0.7',
-            '@prisma/client': '^6.6.0',
-            'reflect-metadata': '^0.2.2',
-            rxjs: '^7.8.2',
-          },
-          devDependencies: {
-            '@nestjs/cli': '^11.0.6',
-            '@nestjs/schematics': '^11.0.2',
-            '@types/express': '^5.0.1',
-            '@types/node': '^22.14.0',
-            prisma: '^6.6.0',
-            'ts-node': '^10.9.2',
-            typescript: '^5.8.3',
-          },
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'nest-cli.json',
-      JSON.stringify(
-        {
-          $schema: 'https://json.schemastore.org/nest-cli',
-          collection: '@nestjs/schematics',
-          sourceRoot: 'src',
-          compilerOptions: { deleteOutDir: true },
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'tsconfig.json',
-      JSON.stringify(
-        {
-          compilerOptions: {
-            module: 'commonjs',
-            declaration: true,
-            removeComments: true,
-            emitDecoratorMetadata: true,
-            experimentalDecorators: true,
-            allowSyntheticDefaultImports: true,
-            target: 'ES2023',
-            sourceMap: true,
-            outDir: './dist',
-            baseUrl: './',
-            incremental: true,
-            skipLibCheck: true,
-            strictNullChecks: true,
-          },
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'src/main.ts',
-      `import { ValidationPipe } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { AppModule } from './app.module';
-
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  app.enableShutdownHooks();
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-
-  const config = new DocumentBuilder()
-    .setTitle('${name}')
-    .setDescription('API officielle déployée via SecOps & Git Sync')
-    .setVersion('1.0.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
-
-  const port = Number(process.env.PORT || ${template.defaultPort});
-  await app.listen(port, '0.0.0.0');
-}
-void bootstrap();
-`
-    );
-
-    await write(
-      'src/app.module.ts',
-      `import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
-import { HealthController } from './health/health.controller';
-
-@Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true })],
-  controllers: [AppController, HealthController],
-  providers: [AppService],
-})
-export class AppModule {}
-`
-    );
-
-    await write(
-      'src/app.controller.ts',
-      `import { Controller, Get } from '@nestjs/common';
-import { AppService } from './app.service';
-
-@Controller('api/v1')
-export class AppController {
-  constructor(private readonly appService: AppService) {}
-
-  @Get('info')
-  getInfo() {
-    return this.appService.getInfo();
-  }
-}
-`
-    );
-
-    await write(
-      'src/app.service.ts',
-      `import { Injectable } from '@nestjs/common';
-
-@Injectable()
-export class AppService {
-  getInfo() {
-    return {
-      service: '${name}',
-      slug: '${slug}',
-      stack: 'NestJS 11 / Node 22 LTS',
-      domain: '${domain}',
-      timestamp: new Date().toISOString(),
-    };
-  }
-}
-`
-    );
-
-    await write(
-      'src/health/health.controller.ts',
-      `import { Controller, Get } from '@nestjs/common';
-
-@Controller('health')
-export class HealthController {
-  @Get()
-  check() {
-    return {
-      status: 'ok',
-      service: '${slug}',
-      arch: process.arch,
-      node: process.version,
-    };
-  }
-}
-`
-    );
-
-    await write(
-      'prisma/schema.prisma',
-      `generator client {
-  provider = "prisma-client-js"
-}
-
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
-}
-
-model ServiceAuditLog {
-  id        String   @id @default(cuid())
-  action    String
-  actor     String?
-  createdAt DateTime @default(now())
-}
-`
-    );
-  } else if (template.id === 'laravel-php') {
-    await write(
-      'composer.json',
-      JSON.stringify(
-        {
-          name: `wilaya-alger/${slug}`,
-          type: 'project',
-          description: `${name} — Application Laravel 12 / PHP 8.4`,
-          keywords: ['laravel', 'framework', 'php84'],
-          license: 'MIT',
-          require: {
-            php: '^8.4',
-            'laravel/framework': '^12.0',
-            'laravel/sanctum': '^4.0',
-            'laravel/tinker': '^2.10',
-            'predis/predis': '^2.3',
-          },
-          'require-dev': {
-            'fakerphp/faker': '^1.24',
-            'laravel/pint': '^1.21',
-            'phpunit/phpunit': '^11.5',
-          },
-          autoload: {
-            'psr-4': {
-              'App\\\\': 'app/',
-              'Database\\\\Factories\\\\': 'database/factories/',
-              'Database\\\\Seeders\\\\': 'database/seeders/',
-            },
-          },
-          scripts: {
-            'post-autoload-dump': [
-              'Illuminate\\\\Foundation\\\\ComposerScripts::postAutoloadDump',
-              '@php artisan package:discover --ansi',
-            ],
-          },
-          minimum_stability: 'stable',
-          'prefer-stable': true,
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'package.json',
-      JSON.stringify(
-        {
-          name: slug,
-          private: true,
-          type: 'module',
-          scripts: {
-            dev: 'vite',
-            build: 'vite build',
-          },
-          devDependencies: {
-            '@tailwindcss/vite': '^4.1.0',
-            'laravel-vite-plugin': '^1.2.0',
-            tailwindcss: '^4.1.0',
-            vite: '^6.2.0',
-          },
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'artisan',
-      `#!/usr/bin/env php
-<?php
-
-use Illuminate\\Foundation\\Application;
-use Symfony\\Component\\Console\\Input\\ArgvInput;
-
-define('LARAVEL_START', microtime(true));
-
-require __DIR__.'/vendor/autoload.php';
-
-/** @var Application $app */
-$app = require_once __DIR__.'/bootstrap/app.php';
-
-$status = $app->handleCommand(new ArgvInput);
-
-exit($status);
-`
-    );
-
-    await write(
-      'public/index.php',
-      `<?php
-
-use Illuminate\\Foundation\\Application;
-use Illuminate\\Http\\Request;
-
-define('LARAVEL_START', microtime(true));
-
-require __DIR__.'/../vendor/autoload.php';
-
-/** @var Application $app */
-$app = require_once __DIR__.'/../bootstrap/app.php';
-
-$app->handleRequest(Request::capture());
-`
-    );
-
-    await write(
-      'bootstrap/app.php',
-      `<?php
-
-use Illuminate\\Foundation\\Application;
-use Illuminate\\Foundation\\Configuration\\Exceptions;
-use Illuminate\\Foundation\\Configuration\\Middleware;
-
-return Application::configure(basePath: dirname(__DIR__))
-    ->withRouting(
-        web: __DIR__.'/../routes/web.php',
-        api: __DIR__.'/../routes/api.php',
-        commands: __DIR__.'/../routes/console.php',
-        health: '/up',
-    )
-    ->withMiddleware(function (Middleware $middleware) {
-        // Middlewares de sécurité & Sanctum
-    })
-    ->withExceptions(function (Exceptions $exceptions) {
-        // Gestionnaire d'exceptions centralisé
-    })->create();
-`
-    );
-
-    await write(
-      'bootstrap/providers.php',
-      `<?php
-
-return [
-    App\\Providers\\AppServiceProvider::class,
-];
-`
-    );
-
-    await write(
-      'app/Providers/AppServiceProvider.php',
-      `<?php
-
-namespace App\\Providers;
-
-use Illuminate\\Support\\ServiceProvider;
-
-class AppServiceProvider extends ServiceProvider
-{
-    public function register(): void {}
-
-    public function boot(): void {}
-}
-`
-    );
-
-    await write(
-      'app/Http/Controllers/Controller.php',
-      `<?php
-
-namespace App\\Http\\Controllers;
-
-abstract class Controller {}
-`
-    );
-
-    await write(
-      'app/Http/Controllers/HealthController.php',
-      `<?php
-
-namespace App\\Http\\Controllers;
-
-use Illuminate\\Http\\JsonResponse;
-
-class HealthController extends Controller
-{
-    public function __invoke(): JsonResponse
-    {
-        return response()->json([
-            'status' => 'ok',
-            'service' => '${slug}',
-            'framework' => 'Laravel 12',
-            'php' => PHP_VERSION,
-        ]);
-    }
-}
-`
-    );
-
-    await write(
-      'config/app.php',
-      `<?php
-
-return [
-    'name' => env('APP_NAME', '${name}'),
-    'env' => env('APP_ENV', 'production'),
-    'debug' => (bool) env('APP_DEBUG', false),
-    'url' => env('APP_URL', 'https://${domain}'),
-    'timezone' => 'Africa/Algiers',
-    'locale' => 'fr',
-];
-`
-    );
-
-    await write(
-      'config/database.php',
-      `<?php
-
-return [
-    'default' => env('DB_CONNECTION', 'mysql'),
-    'connections' => [
-        'mysql' => [
-            'driver' => 'mysql',
-            'host' => env('DB_HOST', 'db'),
-            'port' => env('DB_PORT', '3306'),
-            'database' => env('DB_NAME', '${slug.replace(/-/g, '_')}_db'),
-            'username' => env('DB_USER', 'app_user'),
-            'password' => env('DB_PASSWORD', ''),
-            'charset' => 'utf8mb4',
-            'collation' => 'utf8mb4_unicode_ci',
-        ],
-    ],
-];
-`
-    );
-
-    await write(
-      'routes/web.php',
-      `<?php
-
-use Illuminate\\Support\\Facades\\Route;
-
-Route::get('/', function () {
-    return response()->json(['service' => '${name}', 'stack' => 'Laravel 12 / PHP 8.4']);
-});
-`
-    );
-
-    await write(
-      'routes/api.php',
-      `<?php
-
-use App\\Http\\Controllers\\HealthController;
-use Illuminate\\Support\\Facades\\Route;
-
-Route::get('/health', HealthController::class);
-Route::get('/v1/info', function () {
-    return response()->json([
-        'service' => '${name}',
-        'domain' => '${domain}',
-        'laravel' => '12.x',
-        'php' => PHP_VERSION,
-    ]);
-});
-`
-    );
-
-    await write(
-      'routes/console.php',
-      `<?php
-
-use Illuminate\\Support\\Facades\\Artisan;
-
-Artisan::command('app:status', function () {
-    $this->info('${name} — Laravel 12 opérationnel');
-});
-`
-    );
-
-    await write(
-      'database/migrations/2025_01_01_000001_create_service_audit_logs_table.php',
-      `<?php
-
-use Illuminate\\Database\\Migrations\\Migration;
-use Illuminate\\Database\\Schema\\Blueprint;
-use Illuminate\\Support\\Facades\\Schema;
-
-return new class extends Migration {
-    public function up(): void
-    {
-        Schema::create('service_audit_logs', function (Blueprint $table) {
-            $table->id();
-            $table->string('action');
-            $table->string('actor')->nullable();
-            $table->timestamps();
-        });
-    }
-
-    public function down(): void
-    {
-        Schema::dropIfExists('service_audit_logs');
-    }
-};
-`
-    );
-
-    await write(
-      'database/seeders/DatabaseSeeder.php',
-      `<?php
-
-namespace Database\\Seeders;
-
-use Illuminate\\Database\\Seeder;
-
-class DatabaseSeeder extends Seeder
-{
-    public function run(): void
-    {
-        // Données initiales du service ${name}
-    }
-}
-`
-    );
-
-    await write(
-      'phpunit.xml',
-      `<?xml version="1.0" encoding="UTF-8"?>
-<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
-         bootstrap="vendor/autoload.php"
-         colors="true">
-    <testsuites>
-        <testsuite name="Feature">
-            <directory>tests/Feature</directory>
-        </testsuite>
-    </testsuites>
-</phpunit>
-`
-    );
-  } else if (template.id === 'nextjs-node') {
-    await write(
-      'package.json',
-      JSON.stringify(
-        {
-          name: slug,
-          version: '1.0.0',
-          private: true,
-          scripts: {
-            dev: 'next dev',
-            build: 'next build',
-            start: 'node .next/standalone/server.js',
-          },
-          dependencies: {
-            next: '^15.3.0',
-            react: '^19.1.0',
-            'react-dom': '^19.1.0',
-          },
-          devDependencies: {
-            '@tailwindcss/postcss': '^4.1.0',
-            '@types/node': '^22.14.0',
-            '@types/react': '^19.1.0',
-            '@types/react-dom': '^19.1.0',
-            tailwindcss: '^4.1.0',
-            typescript: '^5.8.3',
-          },
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'next.config.ts',
-      `import type { NextConfig } from 'next';
-
-const nextConfig: NextConfig = {
-  output: 'standalone',
-};
-
-export default nextConfig;
-`
-    );
-
-    await write(
-      'tsconfig.json',
-      JSON.stringify(
-        {
-          compilerOptions: {
-            target: 'ES2022',
-            lib: ['dom', 'dom.iterable', 'esnext'],
-            allowJs: true,
-            skipLibCheck: true,
-            strict: true,
-            noEmit: true,
-            esModuleInterop: true,
-            module: 'esnext',
-            moduleResolution: 'bundler',
-            resolveJsonModule: true,
-            isolatedModules: true,
-            jsx: 'preserve',
-            incremental: true,
-            plugins: [{ name: 'next' }],
-          },
-          include: ['next-env.d.ts', '**/*.ts', '**/*.tsx'],
-          exclude: ['node_modules'],
-        },
-        null,
-        2
-      ) + '\n'
-    );
-
-    await write(
-      'src/app/layout.tsx',
-      `import type { Metadata } from 'next';
-
-export const metadata: Metadata = {
-  title: '${name}',
-  description: 'Portail Next.js 15 / React 19 déployé via SecOps & Git Sync',
-};
-
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <html lang="fr">
-      <body>{children}</body>
-    </html>
-  );
-}
-`
-    );
-
-    await write(
-      'src/app/page.tsx',
-      `export default function HomePage() {
-  return (
-    <main style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif' }}>
-      <h1>${name}</h1>
-      <p>Next.js 15 + React 19 · Domaine : ${domain}</p>
-    </main>
-  );
-}
-`
-    );
-
-    await write(
-      'src/app/api/health/route.ts',
-      `import { NextResponse } from 'next/server';
-
-export async function GET() {
-  return NextResponse.json({
-    status: 'ok',
-    service: '${slug}',
-    stack: 'Next.js 15 / React 19',
-    arch: process.arch,
-  });
-}
-`
-    );
-  } else if (template.id === 'python-fastapi') {
-    await write(
-      'requirements.txt',
-      `fastapi>=0.115.12
-uvicorn[standard]>=0.34.0
-pydantic>=2.10.6
-pydantic-settings>=2.8.1
-sqlalchemy>=2.0.38
-alembic>=1.14.1
-psycopg[binary]>=3.2.5
-redis>=5.2.1
-pytest>=8.3.5
-httpx>=0.28.1
-`
-    );
-
-    await write(
-      'pyproject.toml',
-      `[project]
-name = "${slug}"
-version = "1.0.0"
-description = "${name} — API FastAPI 0.115 / Python 3.13"
-requires-python = ">=3.13"
-`
-    );
-
-    await write('app/__init__.py', '');
-    await write(
-      'app/core/config.py',
-      `from pydantic_settings import BaseSettings
-
-
-class Settings(BaseSettings):
-    app_name: str = "${name}"
-    app_domain: str = "${domain}"
-    port: int = ${template.defaultPort}
-
-
-settings = Settings()
-`
-    );
-    await write(
-      'app/main.py',
-      `import platform
-from fastapi import FastAPI
-from app.core.config import settings
-
-app = FastAPI(title=settings.app_name, version="1.0.0")
-
-
-@app.get("${template.healthPath}")
-def health():
-    return {
-        "status": "ok",
-        "service": "${slug}",
-        "python": platform.python_version(),
-        "arch": platform.machine(),
-    }
-
-
-@app.get("/api/v1/info")
-def info():
-    return {
-        "service": settings.app_name,
-        "domain": settings.app_domain,
-        "stack": "FastAPI 0.115 / Python 3.13",
-    }
-`
-    );
-    await write(
-      'tests/test_health.py',
-      `from fastapi.testclient import TestClient
-from app.main import app
-
-client = TestClient(app)
-
-
-def test_health():
-    res = client.get("${template.healthPath}")
-    assert res.status_code == 200
-    assert res.json()["status"] == "ok"
-`
-    );
-  } else if (template.id === 'go-microservice') {
-    await write(
-      'go.mod',
-      `module ${slug}
-
-go 1.24
-`
-    );
-    await write(
-      'cmd/server/main.go',
-      `package main
-
-import (
-	"context"
-	"encoding/json"
-	"log/slog"
-	"net/http"
-	"os"
-	"os/signal"
-	"runtime"
-	"syscall"
-	"time"
-)
-
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "${template.defaultPort}"
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET ${template.healthPath}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "${slug}",
-			"go":      runtime.Version(),
-			"arch":    runtime.GOARCH,
-		})
-	})
-
-	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	go func() {
-		logger.Info("service started", "port", port, "service", "${slug}")
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("server error", "err", err)
-		}
-	}()
-
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-}
-`
-    );
-  } else if (template.id === 'java-springboot') {
-    await write(
-      'pom.xml',
-      `<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>dz.wilaya</groupId>
-  <artifactId>${slug}</artifactId>
-  <version>1.0.0</version>
-  <parent>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.4.4</version>
-  </parent>
-  <properties>
-    <java.version>21</java.version>
-  </properties>
-  <dependencies>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-web</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-actuator</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-validation</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.flywaydb</groupId>
-      <artifactId>flyway-core</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springdoc</groupId>
-      <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-      <version>2.8.5</version>
-    </dependency>
-  </dependencies>
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-maven-plugin</artifactId>
-      </plugin>
-    </plugins>
-  </build>
-</project>
-`
-    );
-    await write(
-      'src/main/java/dz/wilaya/service/Application.java',
-      `package dz.wilaya.service;
-
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
-import java.util.Map;
-
-@SpringBootApplication
-@RestController
-public class Application {
-  public static void main(String[] args) {
-    SpringApplication.run(Application.class, args);
-  }
-
-  @GetMapping("/api/v1/status")
-  public Map<String, String> status() {
-    return Map.of(
-      "service", "${slug}",
-      "stack", "Spring Boot 3.4 / Java 21 LTS",
-      "arch", System.getProperty("os.arch")
-    );
-  }
-}
-`
-    );
-    await write(
-      'src/main/resources/application.yml',
-      `server:
-  port: \${PORT:${template.defaultPort}}
-spring:
-  application:
-    name: ${slug}
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info
-`
-    );
-    await write(
-      'src/main/resources/db/migration/V1__init.sql',
-      `CREATE TABLE IF NOT EXISTS service_audit_logs (
-  id BIGSERIAL PRIMARY KEY,
-  action VARCHAR(120) NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-`
-    );
-  } else if (template.id === 'postgres-redis') {
-    await write(
-      'init/01-schema.sql',
-      `-- Socle PostgreSQL 17 — ${name}
-CREATE TABLE IF NOT EXISTS app_metadata (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-`
-    );
-  } else if (template.id === 'wordpress-hardened') {
-    await write(
-      'wp-hardening.php',
-      `<?php
-// Règles de durcissement WordPress 6.7 / PHP 8.4
-define('DISALLOW_FILE_EDIT', true);
-define('DISALLOW_FILE_MODS', true);
-define('FORCE_SSL_ADMIN', true);
-`
-    );
-  }
-
-  await write(
-    'README.md',
-    `# ${name}
-
-Projet provisionné automatiquement par **SecOps & Git Sync** (*Cellule Technique de Numérisation · Wilaya d'Alger*).
-
-- **Stack :** ${template.name} (${template.stackLabel})
-- **Domaine :** \`${domain}\`
-- **Port :** \`${template.defaultPort}\` · **Healthcheck :** \`${template.healthPath}\`
-- **Architectures cibles :** ${template.targetArchitectures.join(', ')}
-
-## Démarrage Docker durci
-\`\`\`bash
-cp .env.example .env
-docker compose up -d --build
-\`\`\`
-`
-  );
-
-  return created;
-}
-
-async function tryInstallStackDependencies(
+export async function tryInstallStackDependencies(
   repoDir: string,
   templateId: StackTemplateId
 ): Promise<{ attempted: boolean; status: 'ok' | 'warning'; detail: string }> {
@@ -1816,8 +750,7 @@ export async function deployPlatform(input: {
     throw new Error('Nom de domaine invalide (ex: portail.alger.dz).');
   }
 
-  const initialTemplate =
-    TEMPLATES.find((t) => t.id === input.templateId) || TEMPLATES[0];
+  const initialTemplate = getTemplateById(input.templateId);
   const environment: VaultEnvironment =
     input.environment === 'staging' ? 'staging' : 'production';
   const proxyEngine = input.proxyEngine === 'traefik' ? 'traefik' : 'nginx';
@@ -1882,8 +815,8 @@ export async function deployPlatform(input: {
     skipInitialPush: shouldCreateGithub,
   });
   const repoId = repoDetail.repo.id;
-  const repoDir = path.resolve(WORKSPACES_ROOT, repoId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const repoDir = path.resolve(getWorkspacesRoot(), repoId);
+  if (!repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
     throw new Error('Répertoire de déploiement hors périmètre.');
   }
   const workspacePath =
@@ -1896,9 +829,9 @@ export async function deployPlatform(input: {
 
   if (input.sourceMode === 'github') {
     const detected = await detectRepoStackHint(repoDir);
-    const detectedTpl = TEMPLATES.find((t) => t.id === detected.templateId);
+    const detectedTpl = STACK_TEMPLATES.find((t) => t.id === detected.templateId);
     if (input.templateId) {
-      const explicitTpl = TEMPLATES.find((t) => t.id === input.templateId);
+      const explicitTpl = STACK_TEMPLATES.find((t) => t.id === input.templateId);
       if (explicitTpl) {
         template = explicitTpl;
         containerPort = explicitTpl.defaultPort;
@@ -2009,6 +942,14 @@ export async function deployPlatform(input: {
       'utf-8'
     );
     generatedFilesSet.add('.github/workflows/ci-cd.yml');
+  }
+
+  const dependabotPath = path.join(repoDir, '.github', 'dependabot.yml');
+  const existingDependabot = await fs.readFile(dependabotPath, 'utf-8').catch(() => '');
+  if (!existingDependabot || input.sourceMode === 'template') {
+    await fs.mkdir(path.dirname(dependabotPath), { recursive: true });
+    await fs.writeFile(dependabotPath, generateDependabotYaml(template.id), 'utf-8');
+    generatedFilesSet.add('.github/dependabot.yml');
   }
 
   const gitignorePath = path.join(repoDir, '.gitignore');
@@ -2132,6 +1073,97 @@ export async function deployPlatform(input: {
     // non-fatal if working tree has nothing new
   }
 
+  // 3-7. Seed vault, register proxy/backups/SLA & run deployment target
+  const runtimeResult = await provisionRuntimeAndRegisterDeployment({
+    repoId,
+    repoDir,
+    workspacePath,
+    name,
+    slug,
+    domain,
+    sourceMode: input.sourceMode,
+    template,
+    githubOwnerRepo: repoDetail.repo.githubOwnerRepo,
+    environment,
+    targetNode,
+    proxyEngine,
+    allocatedHostPort,
+    containerPort,
+    healthPath,
+    cpuLimit,
+    memoryLimitMb,
+    hardenRuntime,
+    enableAutoBackup: input.enableAutoBackup,
+    enableSlaProbe: input.enableSlaProbe,
+    publicHealthUrl: input.publicHealthUrl,
+    generatedFiles: Array.from(generatedFilesSet).sort(),
+    leadingSteps: [
+      {
+        label: shouldCreateGithub ? 'Dépôt GitHub, Scaffolding & CI/CD' : 'Dépôt, Manifeste & CI/CD',
+        status: githubPushStatus,
+        detail: `${githubPushNote}${scaffoldFilesCount > 0 ? ` · ${scaffoldFilesCount} fichier(s) généré(s)` : ''}`,
+        timestamp: new Date().toISOString(),
+      },
+      ...(depInstallStep ? [depInstallStep] : []),
+    ],
+  });
+  return runtimeResult;
+}
+
+export async function provisionRuntimeAndRegisterDeployment(opts: {
+  repoId: string;
+  repoDir: string;
+  workspacePath: string;
+  name: string;
+  slug: string;
+  domain: string;
+  sourceMode: 'template' | 'github';
+  template: DeployTemplateInfo;
+  githubOwnerRepo?: string | null;
+  environment: VaultEnvironment;
+  targetNode: ServerNode;
+  proxyEngine: 'nginx' | 'traefik';
+  allocatedHostPort: number;
+  containerPort: number;
+  healthPath: string;
+  cpuLimit: string;
+  memoryLimitMb: number;
+  hardenRuntime: boolean;
+  enableAutoBackup?: boolean;
+  enableSlaProbe?: boolean;
+  publicHealthUrl?: string;
+  generatedFiles?: string[];
+  leadingSteps?: BlueGreenStep[];
+}): Promise<PlatformDeploymentRecord> {
+  const {
+    repoId,
+    repoDir,
+    workspacePath,
+    name,
+    slug,
+    domain,
+    sourceMode,
+    template,
+    githubOwnerRepo,
+    environment,
+    targetNode,
+    proxyEngine,
+    allocatedHostPort,
+    containerPort,
+    healthPath,
+    cpuLimit,
+    memoryLimitMb,
+    hardenRuntime,
+  } = opts;
+
+  const existingDeps = await readDeployments();
+  const existingForRepo = existingDeps.find(
+    (d) => d.repoId === repoId && d.domain.toLowerCase() === domain.toLowerCase()
+  );
+  if (existingForRepo) {
+    return existingForRepo;
+  }
+
   // 3. Seed encrypted .env vault & materialize runtime .env
   const dbPass = crypto.randomBytes(16).toString('hex');
   const dbRootPass = crypto.randomBytes(16).toString('hex');
@@ -2171,7 +1203,7 @@ export async function deployPlatform(input: {
 
   // 5. Register Database & Volume Backup Targets
   const backupTargetIds: string[] = [];
-  if (input.enableAutoBackup !== false) {
+  if (opts.enableAutoBackup !== false) {
     const volTarget = await addBackupTarget({
       name: `Volume ${name}`,
       type: 'volume',
@@ -2204,8 +1236,8 @@ export async function deployPlatform(input: {
   // 6. Optional SLA Probe registration (only for safe external public URLs)
   let platformMonitorId: string | null = null;
   let platformMonitorNote = 'Sonde SLA publique non activée (domaine interne ou hors ligne).';
-  const candidateUrl = (input.publicHealthUrl || '').trim() || `https://${domain}${healthPath}`;
-  if (input.enableSlaProbe !== false) {
+  const candidateUrl = (opts.publicHealthUrl || '').trim() || `https://${domain}${healthPath}`;
+  if (opts.enableSlaProbe !== false) {
     try {
       validateExternalPlatformUrl(candidateUrl);
       if (!domain.endsWith('.local') && !domain.endsWith('.lan') && !domain.endsWith('.internal')) {
@@ -2385,18 +1417,12 @@ export async function deployPlatform(input: {
     };
   }
 
-  const githubRepoUrl = repoDetail.repo.githubOwnerRepo
-    ? `https://github.com/${repoDetail.repo.githubOwnerRepo}`
+  const githubRepoUrl = githubOwnerRepo
+    ? `https://github.com/${githubOwnerRepo}`
     : null;
 
   const steps: BlueGreenStep[] = [
-    {
-      label: shouldCreateGithub ? 'Dépôt GitHub, Scaffolding & CI/CD' : 'Dépôt, Manifeste & CI/CD',
-      status: githubPushStatus,
-      detail: `${githubPushNote}${scaffoldFilesCount > 0 ? ` · ${scaffoldFilesCount} fichier(s) généré(s)` : ''}`,
-      timestamp: now,
-    },
-    ...(depInstallStep ? [depInstallStep] : []),
+    ...(opts.leadingSteps || []),
     executionStep,
     proxyStep,
   ];
@@ -2406,7 +1432,7 @@ export async function deployPlatform(input: {
     repoId,
     name,
     domain,
-    sourceMode: input.sourceMode,
+    sourceMode,
     templateId: template.id,
     githubRepoUrl,
     environment,
@@ -2416,7 +1442,7 @@ export async function deployPlatform(input: {
     appPort: allocatedHostPort,
     containerPort,
     healthPath,
-    publicHealthUrl: input.publicHealthUrl?.trim() || null,
+    publicHealthUrl: opts.publicHealthUrl?.trim() || null,
     activeSlot: 'blue',
     blueVersion: 'v1.0.0',
     greenVersion: null,
@@ -2424,7 +1450,7 @@ export async function deployPlatform(input: {
     remoteAppDir,
     workspacePath,
     absoluteWorkspacePath: repoDir,
-    scaffoldedFiles: Array.from(generatedFilesSet).sort(),
+    scaffoldedFiles: opts.generatedFiles || [],
     hardened: hardenRuntime,
     cpuLimit,
     memoryLimitMb,
@@ -2465,7 +1491,7 @@ export async function triggerBlueGreenDeploy(
 
   const nodes = await listServerNodes();
   const targetNode = nodes.find((n) => n.id === dep.nodeId);
-  const repoDir = path.resolve(WORKSPACES_ROOT, dep.repoId);
+  const repoDir = path.resolve(getWorkspacesRoot(), dep.repoId);
   const slug = computeSlugFromDeployment(dep.name, dep.repoId);
 
   const steps: BlueGreenStep[] = [];
@@ -2482,7 +1508,7 @@ export async function triggerBlueGreenDeploy(
       .then(() => true)
       .catch(() => false);
     if (!hasGreenFile) {
-      const tpl = TEMPLATES.find((t) => t.id === dep.templateId) || TEMPLATES[0];
+      const tpl = getTemplateById(dep.templateId);
       await fs
         .writeFile(
           greenFile,
@@ -2732,7 +1758,7 @@ export async function rollbackBlueGreenDeploy(deploymentId: string): Promise<Pla
 
   const nodes = await listServerNodes();
   const targetNode = nodes.find((n) => n.id === dep.nodeId);
-  const repoDir = path.resolve(WORKSPACES_ROOT, dep.repoId);
+  const repoDir = path.resolve(getWorkspacesRoot(), dep.repoId);
   const slug = computeSlugFromDeployment(dep.name, dep.repoId);
   const targetSlotPort = targetSlot === 'green' ? dep.appPort + 100 : dep.appPort;
   const targetService = targetSlot === 'green' ? 'app_green' : 'app';
@@ -2808,11 +1834,96 @@ export async function rollbackBlueGreenDeploy(deploymentId: string): Promise<Pla
   return dep;
 }
 
-export async function removeDeployment(deploymentId: string): Promise<void> {
+export interface DeleteProjectOptions {
+  stopContainers?: boolean;
+  purgeBackupsAndVault?: boolean;
+  deleteRepoWorkspace?: boolean;
+  purgeDeployments?: boolean;
+  deleteGithubRemote?: boolean;
+  githubToken?: string;
+}
+
+export interface DeleteProjectResult {
+  removedDeploymentId?: string;
+  removedDeploymentIds: string[];
+  stoppedContainers: boolean;
+  removedPreviews: number;
+  deletedRepoWorkspace: boolean;
+  deletedGithubRepo: boolean;
+  githubOwnerRepo?: string | null;
+  githubWarning?: string;
+}
+
+async function stopAndCleanDeploymentRuntime(
+  dep: PlatformDeploymentRecord,
+  nodes: ServerNode[]
+): Promise<boolean> {
+  const slug = computeSlugFromDeployment(dep.name, dep.repoId);
+  const targetNode = nodes.find((n) => n.id === dep.nodeId);
+  const repoDir = path.resolve(getWorkspacesRoot(), dep.repoId);
+  let cleaned = false;
+
+  if (targetNode && targetNode.authMethod === 'ed25519-key') {
+    const remoteDir = dep.remoteAppDir || `/opt/secops-apps/${slug}`;
+    const safeRemoteDir = /^\/opt\/secops-apps\/[a-z0-9-]+$/.test(remoteDir)
+      ? remoteDir
+      : `/opt/secops-apps/${slug}`;
+    const commands = [
+      `if [ -d ${shellQuote(safeRemoteDir)} ]; then cd ${shellQuote(safeRemoteDir)} && docker compose -p ${shellQuote(slug)} down -v --remove-orphans || true; fi`,
+      `rm -rf ${shellQuote(safeRemoteDir)}`,
+      dep.proxyEngine === 'nginx'
+        ? `(sudo -n rm -f ${shellQuote(`/etc/nginx/conf.d/${slug}.conf`)} && sudo -n nginx -t && (sudo -n systemctl reload nginx || sudo -n nginx -s reload)) || true`
+        : `sudo -n rm -f ${shellQuote(`/etc/traefik/dynamic/${slug}.yml`)} || true`,
+    ].join(' ; ');
+    const res = await execRemoteSshCommand(targetNode.id, commands, 45000).catch(() => null);
+    if (res && res.exitCode === 0) cleaned = true;
+  } else if (await commandExists('docker')) {
+    const exists = await fs
+      .access(repoDir)
+      .then(() => true)
+      .catch(() => false);
+    if (exists) {
+      const composeFiles: string[] = [];
+      for (const fname of ['docker-compose.yml', 'docker-compose.green.yml']) {
+        const hasFile = await fs
+          .access(path.join(repoDir, fname))
+          .then(() => true)
+          .catch(() => false);
+        if (hasFile) composeFiles.push('-f', fname);
+      }
+      if (composeFiles.length > 0) {
+        const res = await execFileAsync(
+          'docker',
+          ['compose', '-p', slug, ...composeFiles, 'down', '-v', '--remove-orphans'],
+          { cwd: repoDir, timeout: 45000 }
+        ).catch(() => null);
+        if (res) cleaned = true;
+      }
+    }
+  }
+
+  return cleaned;
+}
+
+export async function removeDeployment(
+  deploymentId: string,
+  options: DeleteProjectOptions = {}
+): Promise<DeleteProjectResult> {
   const list = await readDeployments();
   const target = list.find((d) => d.id === deploymentId);
   if (!target) {
     throw new Error('Déploiement introuvable.');
+  }
+
+  const stopContainers = options.stopContainers !== false;
+  const purgeBackupsAndVault = options.purgeBackupsAndVault !== false;
+  const deleteRepoWorkspace = Boolean(options.deleteRepoWorkspace);
+  const deleteGithubRemote = Boolean(options.deleteGithubRemote);
+
+  const nodes = await listServerNodes();
+  let stoppedContainers = false;
+  if (stopContainers) {
+    stoppedContainers = await stopAndCleanDeploymentRuntime(target, nodes);
   }
 
   if (target.proxyRouteId) {
@@ -2822,21 +1933,194 @@ export async function removeDeployment(deploymentId: string): Promise<void> {
     await removePlatform(target.platformMonitorId).catch(() => {});
   }
 
+  const remainingForSameRepo = list.filter(
+    (d) => d.id !== deploymentId && d.repoId === target.repoId
+  );
+
+  let removedPreviews = 0;
+  if (remainingForSameRepo.length === 0 || deleteRepoWorkspace) {
+    const previews = await listPreviewEnvironments(target.repoId).catch(() => []);
+    for (const prev of previews) {
+      await destroyPreviewEnvironment(prev.id).catch(() => {});
+      removedPreviews += 1;
+    }
+  }
+
   await writeDeployments(list.filter((d) => d.id !== deploymentId));
+
+  let githubOwnerRepo: string | null = null;
+  let deletedGithubRepo = false;
+  let githubWarning: string | undefined;
+
+  if (deleteGithubRemote) {
+    const ctx = await getRepoInternalContext(target.repoId).catch(() => null);
+    githubOwnerRepo = ctx?.repo.githubOwnerRepo || null;
+    if (githubOwnerRepo) {
+      try {
+        await deleteGithubRepository(
+          githubOwnerRepo,
+          options.githubToken?.trim() || ctx?.token || undefined
+        );
+        deletedGithubRepo = true;
+      } catch (err) {
+        githubWarning = err instanceof Error ? err.message : 'Suppression GitHub impossible';
+      }
+    } else {
+      githubWarning = 'Aucun dépôt GitHub distant associé à ce projet.';
+    }
+  }
+
+  if (purgeBackupsAndVault && (remainingForSameRepo.length === 0 || deleteRepoWorkspace)) {
+    await removeBackupTargetsForRepo(target.repoId, target.backupTargetIds || []).catch(() => {});
+    await purgeRepoVaults(target.repoId).catch(() => {});
+  } else if (target.backupTargetIds?.length) {
+    await removeBackupTargetsForRepo(target.repoId, target.backupTargetIds).catch(() => {});
+  }
+
+  let deletedRepoWorkspace = false;
+  if (deleteRepoWorkspace) {
+    // Also clean up any sibling deployments referencing this deleted workspace
+    if (remainingForSameRepo.length > 0) {
+      for (const sibling of remainingForSameRepo) {
+        if (sibling.proxyRouteId) await removeProxyRoute(sibling.proxyRouteId).catch(() => {});
+        if (sibling.platformMonitorId) await removePlatform(sibling.platformMonitorId).catch(() => {});
+      }
+      const afterSibling = await readDeployments();
+      await writeDeployments(afterSibling.filter((d) => d.repoId !== target.repoId));
+    }
+    await removeRepo(target.repoId).catch(() => {});
+    deletedRepoWorkspace = true;
+  }
+
+  return {
+    removedDeploymentId: deploymentId,
+    removedDeploymentIds: [deploymentId],
+    stoppedContainers,
+    removedPreviews,
+    deletedRepoWorkspace,
+    deletedGithubRepo,
+    githubOwnerRepo,
+    githubWarning,
+  };
+}
+
+export async function removeProjectCompletely(
+  repoId: string,
+  options: DeleteProjectOptions = {}
+): Promise<DeleteProjectResult> {
+  if (!SAFE_ID_REGEX.test(repoId)) {
+    throw new Error('Identifiant de projet invalide.');
+  }
+
+  const stopContainers = options.stopContainers !== false;
+  const purgeBackupsAndVault = options.purgeBackupsAndVault !== false;
+  const purgeDeployments = options.purgeDeployments !== false;
+  const deleteGithubRemote = Boolean(options.deleteGithubRemote);
+
+  const ctx = await getRepoInternalContext(repoId).catch(() => null);
+  const githubOwnerRepo = ctx?.repo.githubOwnerRepo || null;
+  const token = options.githubToken?.trim() || ctx?.token || undefined;
+
+  const list = await readDeployments();
+  const linkedDeps = list.filter((d) => d.repoId === repoId);
+  const nodes = await listServerNodes();
+
+  let stoppedContainers = false;
+  const removedDeploymentIds: string[] = [];
+
+  if (purgeDeployments) {
+    for (const dep of linkedDeps) {
+      if (stopContainers) {
+        const stopped = await stopAndCleanDeploymentRuntime(dep, nodes);
+        if (stopped) stoppedContainers = true;
+      }
+      if (dep.proxyRouteId) {
+        await removeProxyRoute(dep.proxyRouteId).catch(() => {});
+      }
+      if (dep.platformMonitorId) {
+        await removePlatform(dep.platformMonitorId).catch(() => {});
+      }
+      removedDeploymentIds.push(dep.id);
+    }
+    await writeDeployments(list.filter((d) => d.repoId !== repoId));
+  }
+
+  // Fallback docker compose down directly in workspace if no deployment entry existed
+  if (stopContainers && linkedDeps.length === 0 && (await commandExists('docker'))) {
+    const repoDir = path.resolve(getWorkspacesRoot(), repoId);
+    if (repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
+      const hasCompose = await fs
+        .access(path.join(repoDir, 'docker-compose.yml'))
+        .then(() => true)
+        .catch(() => false);
+      if (hasCompose) {
+        const res = await execFileAsync(
+          'docker',
+          ['compose', 'down', '-v', '--remove-orphans'],
+          { cwd: repoDir, timeout: 45000 }
+        ).catch(() => null);
+        if (res) stoppedContainers = true;
+      }
+    }
+  }
+
+  const previews = await listPreviewEnvironments(repoId).catch(() => []);
+  let removedPreviews = 0;
+  for (const prev of previews) {
+    await destroyPreviewEnvironment(prev.id).catch(() => {});
+    removedPreviews += 1;
+  }
+
+  let deletedGithubRepo = false;
+  let githubWarning: string | undefined;
+  if (deleteGithubRemote) {
+    if (githubOwnerRepo) {
+      try {
+        await deleteGithubRepository(githubOwnerRepo, token);
+        deletedGithubRepo = true;
+      } catch (err) {
+        githubWarning = err instanceof Error ? err.message : 'Suppression GitHub impossible';
+      }
+    } else {
+      githubWarning = 'Ce projet n’est lié à aucun dépôt GitHub distant.';
+    }
+  }
+
+  if (purgeBackupsAndVault) {
+    const extraTargetIds = linkedDeps.flatMap((d) => d.backupTargetIds || []);
+    await removeBackupTargetsForRepo(repoId, extraTargetIds).catch(() => {});
+    await purgeRepoVaults(repoId).catch(() => {});
+  }
+
+  let deletedRepoWorkspace = false;
+  if (ctx) {
+    await removeRepo(repoId);
+    deletedRepoWorkspace = true;
+  }
+
+  return {
+    removedDeploymentIds,
+    stoppedContainers,
+    removedPreviews,
+    deletedRepoWorkspace,
+    deletedGithubRepo,
+    githubOwnerRepo,
+    githubWarning,
+  };
 }
 
 export async function inspectRuntimeHardening(): Promise<RuntimeHardeningReportItem[]> {
   const results: RuntimeHardeningReportItem[] = [];
   let entries: string[] = [];
   try {
-    entries = await fs.readdir(WORKSPACES_ROOT);
+    entries = await fs.readdir(getWorkspacesRoot());
   } catch {
     return results;
   }
 
   for (const entry of entries) {
     if (entry.startsWith('_') || entry === 'registry.json' || entry === 'platforms.json') continue;
-    const repoDir = path.join(WORKSPACES_ROOT, entry);
+    const repoDir = path.join(getWorkspacesRoot(), entry);
     const stat = await fs.stat(repoDir).catch(() => null);
     if (!stat?.isDirectory()) continue;
 
@@ -2889,8 +2173,8 @@ export async function applyRuntimeHardening(repoId: string): Promise<{
   if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) {
     throw new Error('Identifiant de dépôt invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const repoDir = path.resolve(getWorkspacesRoot(), cleanId);
+  if (!repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
     throw new Error('Chemin non autorisé.');
   }
 

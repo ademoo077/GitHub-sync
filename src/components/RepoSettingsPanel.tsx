@@ -161,6 +161,10 @@ export function RepoSettingsPanel({
               <div className="flex items-center gap-2">
                 <input
                   type="password"
+                  name="repo_settings_pat"
+                  autoComplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
                   placeholder={
@@ -193,7 +197,7 @@ export function RepoSettingsPanel({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Retirer le dépôt
+              Supprimer le projet
             </button>
 
             <div className="flex items-center gap-2">

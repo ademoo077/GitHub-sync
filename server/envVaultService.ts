@@ -6,9 +6,19 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const VAULT_ROOT = path.join(WORKSPACES_ROOT, '_vault');
-const MASTER_KEY_FILE = path.join(VAULT_ROOT, '.master.key');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+
+function getVaultRoot(): string {
+  return path.join(getWorkspacesRoot(), '_vault');
+}
+
+function getMasterKeyFile(): string {
+  return path.join(getVaultRoot(), '.master.key');
+}
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SAFE_ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
 
@@ -54,7 +64,7 @@ export interface SecretScanResult {
 }
 
 async function ensureVaultDir(): Promise<void> {
-  await fs.mkdir(VAULT_ROOT, { recursive: true, mode: 0o700 });
+  await fs.mkdir(getVaultRoot(), { recursive: true, mode: 0o700 });
 }
 
 async function getMasterKey(): Promise<Buffer> {
@@ -62,8 +72,9 @@ async function getMasterKey(): Promise<Buffer> {
     return crypto.createHash('sha256').update(process.env.VAULT_MASTER_KEY.trim()).digest();
   }
   await ensureVaultDir();
+  const keyFile = getMasterKeyFile();
   try {
-    const existingHex = (await fs.readFile(MASTER_KEY_FILE, 'utf-8')).trim();
+    const existingHex = (await fs.readFile(keyFile, 'utf-8')).trim();
     if (/^[0-9a-f]{64}$/i.test(existingHex)) {
       return Buffer.from(existingHex, 'hex');
     }
@@ -72,10 +83,10 @@ async function getMasterKey(): Promise<Buffer> {
   }
   const keyBuf = crypto.randomBytes(32);
   try {
-    await fs.writeFile(MASTER_KEY_FILE, keyBuf.toString('hex'), { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(keyFile, keyBuf.toString('hex'), { flag: 'wx', mode: 0o600 });
     return keyBuf;
   } catch {
-    const retryHex = (await fs.readFile(MASTER_KEY_FILE, 'utf-8')).trim();
+    const retryHex = (await fs.readFile(keyFile, 'utf-8')).trim();
     return Buffer.from(retryHex, 'hex');
   }
 }
@@ -114,8 +125,9 @@ function resolveVaultFilePath(repoId: string, env: VaultEnvironment): string {
     throw new Error('Identifiant de dépôt invalide.');
   }
   const safeEnv: VaultEnvironment = env === 'staging' ? 'staging' : 'production';
-  const target = path.resolve(VAULT_ROOT, `${cleanId}.${safeEnv}.vault.json`);
-  if (!target.startsWith(VAULT_ROOT + path.sep)) {
+  const vaultRoot = getVaultRoot();
+  const target = path.resolve(vaultRoot, `${cleanId}.${safeEnv}.vault.json`);
+  if (!target.startsWith(vaultRoot + path.sep)) {
     throw new Error('Chemin coffre refusé.');
   }
   return target;
@@ -199,6 +211,15 @@ export async function deleteVaultEntry(
   return listVaultEntries(repoId, env);
 }
 
+export async function purgeRepoVaults(repoId: string): Promise<void> {
+  const cleanId = repoId.trim();
+  if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) return;
+  for (const env of ['production', 'staging'] as const) {
+    const filePath = resolveVaultFilePath(cleanId, env);
+    await fs.rm(filePath, { force: true }).catch(() => {});
+  }
+}
+
 export async function revealVaultEntry(
   repoId: string,
   env: VaultEnvironment,
@@ -217,7 +238,7 @@ export async function materializeRuntimeEnvFile(
   env: VaultEnvironment
 ): Promise<{ filePath: string; count: number }> {
   const data = await readVaultFile(repoId, env);
-  const runtimeDir = path.join(VAULT_ROOT, 'runtime');
+  const runtimeDir = path.join(getVaultRoot(), 'runtime');
   await fs.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   const safeId = repoId.trim();
   if (!SAFE_ID_REGEX.test(safeId)) throw new Error('ID invalide.');
@@ -253,8 +274,9 @@ export async function scanRepoForLeakedSecrets(repoId: string): Promise<SecretSc
   if (!cleanId || !SAFE_ID_REGEX.test(cleanId)) {
     throw new Error('Identifiant de dépôt invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const wsRoot = getWorkspacesRoot();
+  const repoDir = path.resolve(wsRoot, cleanId);
+  if (!repoDir.startsWith(wsRoot + path.sep)) {
     throw new Error('Dépôt hors espace autorisé.');
   }
 

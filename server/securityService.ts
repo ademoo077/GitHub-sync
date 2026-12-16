@@ -9,9 +9,19 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const WORKSPACES_ROOT = path.resolve(process.cwd(), '.git-sync-workspaces');
-const PLATFORMS_FILE = path.join(WORKSPACES_ROOT, 'platforms.json');
-const SLA_HISTORY_FILE = path.join(WORKSPACES_ROOT, 'sla-history.json');
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+
+function getPlatformsFile(): string {
+  return path.join(getWorkspacesRoot(), 'platforms.json');
+}
+
+function getSlaHistoryFile(): string {
+  return path.join(getWorkspacesRoot(), 'sla-history.json');
+}
 
 export interface SlaProbeSample {
   platformId: string;
@@ -159,7 +169,7 @@ export function validateExternalPlatformUrl(rawUrl: string): URL {
 
 async function readPlatforms(): Promise<HostedPlatform[]> {
   try {
-    const raw = await fs.readFile(PLATFORMS_FILE, 'utf-8');
+    const raw = await fs.readFile(getPlatformsFile(), 'utf-8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -168,16 +178,16 @@ async function readPlatforms(): Promise<HostedPlatform[]> {
 }
 
 async function writePlatforms(items: HostedPlatform[]): Promise<void> {
-  await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
-  await fs.writeFile(PLATFORMS_FILE, JSON.stringify(items, null, 2), 'utf-8');
+  await fs.mkdir(getWorkspacesRoot(), { recursive: true });
+  await fs.writeFile(getPlatformsFile(), JSON.stringify(items, null, 2), 'utf-8');
 }
 
 async function appendSlaSample(platform: HostedPlatform, probe: PlatformProbeResult): Promise<void> {
   try {
-    await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
+    await fs.mkdir(getWorkspacesRoot(), { recursive: true });
     let samples: SlaProbeSample[] = [];
     try {
-      const raw = await fs.readFile(SLA_HISTORY_FILE, 'utf-8');
+      const raw = await fs.readFile(getSlaHistoryFile(), 'utf-8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) samples = parsed;
     } catch {
@@ -205,7 +215,7 @@ async function appendSlaSample(platform: HostedPlatform, probe: PlatformProbeRes
       })
       .slice(-9999);
     filtered.push(sample);
-    await fs.writeFile(SLA_HISTORY_FILE, JSON.stringify(filtered), 'utf-8');
+    await fs.writeFile(getSlaHistoryFile(), JSON.stringify(filtered), 'utf-8');
   } catch {
     // Non-fatal if history write fails
   }
@@ -437,16 +447,17 @@ export async function runSecurityAudit(): Promise<SecurityAuditSummary> {
   const findings: SecurityFinding[] = [];
   const passedChecks: Array<{ id: string; title: string; targetName: string }> = [];
 
+  const wsRoot = getWorkspacesRoot();
   let entries: string[] = [];
   try {
-    entries = await fs.readdir(WORKSPACES_ROOT);
+    entries = await fs.readdir(wsRoot);
   } catch {
     entries = [];
   }
 
   for (const entry of entries) {
     if (entry.startsWith('_') || entry === 'registry.json' || entry === 'platforms.json') continue;
-    const repoDir = path.join(WORKSPACES_ROOT, entry);
+    const repoDir = path.join(wsRoot, entry);
     const stat = await fs.stat(repoDir).catch(() => null);
     if (!stat?.isDirectory()) continue;
 
@@ -582,8 +593,9 @@ export async function applySecurityRemediation(
   if (!cleanedId || !/^[a-zA-Z0-9_-]+$/.test(cleanedId)) {
     throw new Error('Cible invalide.');
   }
-  const repoDir = path.resolve(WORKSPACES_ROOT, cleanedId);
-  if (!repoDir.startsWith(WORKSPACES_ROOT + path.sep)) {
+  const wsRoot = getWorkspacesRoot();
+  const repoDir = path.resolve(wsRoot, cleanedId);
+  if (!repoDir.startsWith(wsRoot + path.sep)) {
     throw new Error('Répertoire non autorisé.');
   }
 

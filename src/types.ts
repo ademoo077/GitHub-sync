@@ -29,9 +29,72 @@ export interface RepoSummary {
   absoluteWorkspacePath?: string;
 }
 
+export type GithubAuthMode = 'github-app' | 'fine-grained-pat' | 'classic-pat' | 'none';
+
+export interface GithubCapabilityItem {
+  capability: 'administration' | 'contents' | 'workflows' | 'secrets' | 'webhooks';
+  label: string;
+  status: 'granted' | 'missing' | 'unknown';
+  detail: string;
+}
+
+export interface GithubRateLimitInfo {
+  limit: number;
+  remaining: number;
+  resetAt: string;
+}
+
 export interface GithubConfigStatus {
   envTokenConfigured: boolean;
+  githubAppConfigured?: boolean;
+  authMode?: GithubAuthMode;
   githubUsername: string | null;
+  appSlug?: string;
+  installationId?: string;
+  orgs?: string[];
+  scopes?: string[];
+  tokenValid?: boolean;
+  capabilities?: GithubCapabilityItem[];
+  missingCapabilities?: string[];
+  rateLimit?: GithubRateLimitInfo;
+  globalPatStored?: boolean;
+}
+
+export interface GithubVerifyResult {
+  valid: boolean;
+  authMode?: GithubAuthMode;
+  username: string | null;
+  appSlug?: string;
+  installationId?: string;
+  scopes: string[];
+  orgs: string[];
+  orgAccessible: boolean | null;
+  capabilities?: GithubCapabilityItem[];
+  missingCapabilities?: string[];
+  rateLimit?: GithubRateLimitInfo;
+  httpStatus?: number;
+  message: string;
+}
+
+export interface DeleteProjectOptions {
+  stopContainers?: boolean;
+  purgeBackupsAndVault?: boolean;
+  deleteRepoWorkspace?: boolean;
+  purgeDeployments?: boolean;
+  deleteGithubRemote?: boolean;
+  githubToken?: string;
+}
+
+export interface DeleteProjectResult {
+  ok?: boolean;
+  removedDeploymentId?: string;
+  removedDeploymentIds: string[];
+  stoppedContainers: boolean;
+  removedPreviews: number;
+  deletedRepoWorkspace: boolean;
+  deletedGithubRepo: boolean;
+  githubOwnerRepo?: string | null;
+  githubWarning?: string;
 }
 
 export interface RepoFileChange {
@@ -864,5 +927,167 @@ export interface PreviewEnvironmentRecord {
   logs: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type PipelineStepKey =
+  | 'preflight'
+  | 'scaffold_validate'
+  | 'github_repo_push'
+  | 'actions_env_secrets'
+  | 'webhook_setup'
+  | 'branch_protection'
+  | 'actions_run_track';
+
+export type PipelineStepStatus = 'pending' | 'running' | 'completed' | 'warning' | 'failed' | 'skipped';
+
+export interface PipelineStepState {
+  key: PipelineStepKey;
+  title: string;
+  status: PipelineStepStatus;
+  detail: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface ProvisioningPipelineConfig {
+  name: string;
+  domain: string;
+  templateId: StackTemplateId;
+  environment: 'production' | 'staging';
+  nodeId?: string;
+  proxyEngine: 'nginx' | 'traefik';
+  appPort?: number;
+  cpuLimit?: string;
+  memoryLimitMb?: number;
+  hardenRuntime: boolean;
+  installDependencies: boolean;
+  githubRepoName?: string;
+  githubPrivate: boolean;
+  githubOrg?: string;
+  branch: string;
+  webhookBaseUrl?: string;
+  secopsRequestId?: string;
+}
+
+export interface ProvisioningPipelineRun {
+  id: string;
+  status: 'running' | 'completed' | 'completed-with-warnings' | 'failed' | 'cleaned-up';
+  failedStep: PipelineStepKey | null;
+  config: ProvisioningPipelineConfig;
+  state: {
+    repoId: string | null;
+    slug: string;
+    workspacePath: string | null;
+    allocatedPort: number | null;
+    githubOwnerRepo: string | null;
+    githubHtmlUrl: string | null;
+    githubCloneUrl: string | null;
+    webhookId: number | null;
+    webhookDeliveryStatus: string | null;
+    deploymentId: string | null;
+    secopsRequestId: string | null;
+    workflowValidationEngine: string | null;
+    localCheckDetail: string | null;
+  };
+  steps: PipelineStepState[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SecopsWorkflowState =
+  | 'requested'
+  | 'secops-approved'
+  | 'rejected'
+  | 'provisioned'
+  | 'pr-open'
+  | 'scanned'
+  | 'deploy-approved'
+  | 'deployed'
+  | 'monitored';
+
+export type SecopsWaiverRule =
+  | 'critical-vuln'
+  | 'high-vuln'
+  | 'secret-leak'
+  | 'codeql-required'
+  | 'sbom-required';
+
+export interface SecopsSecurityPolicy {
+  maxCritical: number;
+  maxHigh: number;
+  blockSecretLeak: boolean;
+  requireCodeql: boolean;
+  requireSbom: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface SecopsWaiverRecord {
+  id: string;
+  repoId: string;
+  rule: SecopsWaiverRule;
+  reason: string;
+  approvedBy: string;
+  expiresAt: string;
+  createdAt: string;
+  revokedAt?: string | null;
+}
+
+export interface SecopsScanSummary {
+  source: string;
+  criticalCount: number;
+  highCount: number;
+  secretLeaks: number;
+  codeqlPassed: boolean;
+  sbomGenerated: boolean;
+  gatePassed: boolean;
+  blockingReasons: string[];
+  appliedWaivers: string[];
+  recordedAt: string;
+}
+
+export interface SecopsProjectRequest {
+  id: string;
+  repoId: string | null;
+  projectName: string;
+  domain: string;
+  templateId: string;
+  requestedBy: string;
+  state: SecopsWorkflowState;
+  justification: string;
+  rejectionReason?: string | null;
+  prNumber?: number | null;
+  pipelineId?: string | null;
+  scanSummary: SecopsScanSummary | null;
+  history: Array<{
+    from: SecopsWorkflowState | null;
+    to: SecopsWorkflowState;
+    actor: string;
+    actorRole: OperatorRole;
+    note: string;
+    timestamp: string;
+  }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SecopsAuditEntry {
+  id: string;
+  category: 'secops' | 'pipeline' | 'github' | 'security' | 'deploy';
+  action: string;
+  actor: string;
+  actorRole: string;
+  target: string;
+  status: 'ok' | 'warning' | 'error' | 'denied';
+  detail: string;
+  timestamp: string;
+}
+
+export interface SecopsOverviewResponse {
+  policy: SecopsSecurityPolicy;
+  requests: SecopsProjectRequest[];
+  waivers: SecopsWaiverRecord[];
+  auditLogs: SecopsAuditEntry[];
 }
 
