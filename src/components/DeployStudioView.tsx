@@ -467,6 +467,10 @@ export function DeployStudioView({
     }
     setDeploying(true);
     try {
+      const effectiveToken =
+        (useCustomAutoPat || !githubStatus?.envTokenConfigured) && autoGithubPat.trim()
+          ? autoGithubPat.trim()
+          : undefined;
       const parsedPort = depPortInput.trim() ? Number(depPortInput.trim()) : undefined;
       const { pipeline } = await api.startPipeline({
         name: depName.trim(),
@@ -484,6 +488,7 @@ export function DeployStudioView({
         githubPrivate,
         githubOrg: githubOrg.trim() || undefined,
         branch: 'main',
+        githubToken: effectiveToken,
       });
       await Promise.all([loadCoreData(), onRefreshRepos()]);
       onChangeSubView('secops');
@@ -500,7 +505,24 @@ export function DeployStudioView({
     }
   };
 
-  const handleVerifyGithub = async (customToken?: string, orgOverride?: string) => {
+  const handleVerifyGithub = async (
+    customToken?: string,
+    orgOverride?: string,
+    requireCustomToken = false
+  ) => {
+    if (requireCustomToken && !customToken?.trim()) {
+      const msg = 'Saisissez un jeton GitHub PAT personnalisé ou cliquez sur « Utiliser jeton serveur ».';
+      setGhVerifyResult({
+        valid: false,
+        username: null,
+        scopes: [],
+        orgs: [],
+        orgAccessible: null,
+        message: msg,
+      });
+      onNotify(msg, true);
+      return;
+    }
     setVerifyingGh(true);
     try {
       const res = await api.verifyGithubConnection({
@@ -1199,6 +1221,7 @@ export function DeployStudioView({
                         onClick={() => {
                           setUseCustomImportPat((v) => !v);
                           setGithubToken('');
+                          setGhVerifyResult(null);
                         }}
                         className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
                       >
@@ -1210,7 +1233,9 @@ export function DeployStudioView({
                       disabled={verifyingGh}
                       onClick={() =>
                         void handleVerifyGithub(
-                          useCustomImportPat || !githubStatus?.envTokenConfigured ? githubToken : undefined
+                          useCustomImportPat || !githubStatus?.envTokenConfigured ? githubToken : undefined,
+                          undefined,
+                          useCustomImportPat || !githubStatus?.envTokenConfigured
                         )
                       }
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -1498,6 +1523,7 @@ export function DeployStudioView({
                               onClick={() => {
                                 setUseCustomAutoPat((v) => !v);
                                 setAutoGithubPat('');
+                                setGhVerifyResult(null);
                               }}
                               className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
                             >
@@ -1510,7 +1536,8 @@ export function DeployStudioView({
                             onClick={() =>
                               void handleVerifyGithub(
                                 useCustomAutoPat || !githubStatus?.envTokenConfigured ? autoGithubPat : undefined,
-                                githubOrg
+                                githubOrg,
+                                useCustomAutoPat || !githubStatus?.envTokenConfigured
                               )
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -1626,7 +1653,7 @@ export function DeployStudioView({
                             autoComplete="new-password"
                             data-lpignore="true"
                             data-1p-ignore="true"
-                            required={!githubStatus?.envTokenConfigured}
+                            required={!githubStatus?.envTokenConfigured || useCustomAutoPat}
                             value={autoGithubPat}
                             onChange={(e) => setAutoGithubPat(e.target.value)}
                             placeholder="github_pat_... ou ghp_... (mémoire serveur uniquement)"
@@ -1841,7 +1868,7 @@ export function DeployStudioView({
                 {lastProvisioned.scaffoldedFiles && lastProvisioned.scaffoldedFiles.length > 0 && (
                   <div className="pt-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
                     <span className="font-semibold text-slate-700 dark:text-slate-300">
-                      {lastProvisioned.scaffoldedFiles.length} fichier(s) généré(s) :{' '}
+                      {lastProvisioned.scaffoldedFiles.length} fichier(s) généré(s) (incluant Dockerfile &amp; docker-bake.hcl) :{' '}
                     </span>
                     <span className="break-all">
                       {lastProvisioned.scaffoldedFiles.slice(0, 8).join(', ')}
@@ -1851,6 +1878,20 @@ export function DeployStudioView({
                     </span>
                   </div>
                 )}
+
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Construire l&apos;image Docker à déployer
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
+                    <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-cyan-700 dark:text-cyan-300 break-all">
+                      docker build -t {lastProvisioned.repoId}:v1.0.0 .
+                    </div>
+                    <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-cyan-700 dark:text-cyan-300 break-all">
+                      docker compose up -d --build
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

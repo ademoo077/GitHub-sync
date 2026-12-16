@@ -1306,12 +1306,13 @@ WORKDIR /app
 COPY package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 COPY . .
-RUN npm run build
+RUN mkdir -p /app/public && npm run build
 
 FROM node:26-alpine AS runner
 WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
+COPY --from=builder --chown=appuser:appgroup /app/public ./public
 COPY --from=builder --chown=appuser:appgroup /app/.next/standalone ./
 COPY --from=builder --chown=appuser:appgroup /app/.next/static ./.next/static
 USER 1000:1000
@@ -1332,7 +1333,7 @@ RUN npm run build
 
 FROM node:26-alpine AS runner
 WORKDIR /app
-ENV NODE_ENV=production
+ENV NODE_ENV=production PORT=3000
 RUN addgroup -g 1000 appgroup && adduser -D -u 1000 -G appgroup appuser
 COPY --from=builder --chown=appuser:appgroup /app/dist ./dist
 COPY --from=builder --chown=appuser:appgroup /app/package*.json ./
@@ -1352,6 +1353,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:3.15-slim AS runner
 WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8000
 RUN groupadd -g 1000 appgroup && useradd -u 1000 -g appgroup -m appuser
 COPY --from=builder /install /usr/local
 COPY --chown=appuser:appgroup . .
@@ -1370,8 +1372,9 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=\${TARGETOS:-linux} GOARCH=\${TARGETARCH:-amd64} go build -ldflags="-s -w" -o /out/server ./cmd/server
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 WORKDIR /app
+ENV PORT=8080
 COPY --from=builder /out/server /app/server
 USER 65532:65532
 EXPOSE 8080
@@ -1388,6 +1391,7 @@ RUN mvn -B package -DskipTests
 
 FROM eclipse-temurin:25-jre-alpine AS runner
 WORKDIR /app
+ENV PORT=8080
 RUN addgroup -g 1000 spring && adduser -D -u 1000 -G spring spring
 COPY --from=builder --chown=spring:spring /workspace/target/*.jar app.jar
 USER 1000:1000
@@ -1398,19 +1402,43 @@ ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
     case 'laravel-php':
     default:
       return `# syntax=docker/dockerfile:1.7
-FROM php:8.4-fpm-alpine AS base
+FROM composer:2 AS composer_bin
+
+FROM php:8.5-fpm-alpine AS runner
 WORKDIR /var/www/html
-RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev postgresql-dev zip unzip curl \\
-  && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath opcache
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev postgresql-dev linux-headers zip unzip curl \\
+  && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath opcache pcntl exif
+COPY --from=composer_bin /usr/bin/composer /usr/bin/composer
 COPY . .
-RUN composer install --no-dev --optimize-autoloader --no-interaction \\
+RUN composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist \\
+  && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache \\
   && chown -R 1000:1000 /var/www/html
 USER 1000:1000
 EXPOSE 9000
-CMD ["php-fpm"]
+HEALTHCHECK --interval=15s --timeout=4s --retries=3 CMD pgrep -f php-fpm || exit 1
+CMD ["php-fpm", "-F"]
 `;
   }
+}
+
+async function detectRepoStackPreset(repoDir: string): Promise<string> {
+  const exists = async (file: string) =>
+    fs
+      .access(path.join(repoDir, file))
+      .then(() => true)
+      .catch(() => false);
+  if (await exists('go.mod')) return 'go-microservice';
+  if (await exists('pom.xml')) return 'java-springboot';
+  if (await exists('composer.json')) return 'laravel-php';
+  if (await exists('requirements.txt') || (await exists('pyproject.toml'))) return 'python-fastapi';
+  if (
+    (await exists('next.config.ts')) ||
+    (await exists('next.config.mjs')) ||
+    (await exists('next.config.js'))
+  ) {
+    return 'nextjs-node';
+  }
+  return 'nestjs';
 }
 
 export async function getWorkspaceDockerfile(repoId: string): Promise<{
@@ -1424,10 +1452,11 @@ export async function getWorkspaceDockerfile(repoId: string): Promise<{
   const bakePath = path.join(repoDir, 'docker-bake.hcl');
   const existing = await fs.readFile(dfPath, 'utf-8').catch(() => '');
   const bake = await fs.readFile(bakePath, 'utf-8').catch(() => null);
+  const detectedPreset = existing ? 'nestjs' : await detectRepoStackPreset(repoDir);
   return {
     repoId,
     exists: Boolean(existing),
-    dockerfile: existing || getDockerfilePreset('nestjs'),
+    dockerfile: existing || getDockerfilePreset(detectedPreset),
     dockerBakeHcl: bake,
   };
 }
@@ -1486,7 +1515,8 @@ export async function buildDockerImage(input: {
   } else {
     const exists = await fs.access(dfPath).then(() => true).catch(() => false);
     if (!exists) {
-      await fs.writeFile(dfPath, getDockerfilePreset('nestjs'), 'utf-8');
+      const detectedPreset = await detectRepoStackPreset(repoDir);
+      await fs.writeFile(dfPath, getDockerfilePreset(detectedPreset), 'utf-8');
       generatedFiles.push('Dockerfile');
     }
   }

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { getDockerfilePreset } from '../dockerService.ts';
 import type { DeployTemplateInfo } from './stackTemplates.ts';
 
 async function writeScaffoldFile(repoDir: string, relPath: string, content: string): Promise<void> {
@@ -34,6 +35,39 @@ export async function scaffoldStackFiles(opts: {
 * @backend-team
 `
   );
+
+  await write(
+    '.dockerignore',
+    `.git
+.gitignore
+.env
+.env.*
+!.env.example
+node_modules
+.next
+dist
+vendor
+.venv
+__pycache__
+.pytest_cache
+target
+backups
+*.log
+*.pem
+*.key
+`
+  );
+
+  if (
+    template.id === 'nestjs-node' ||
+    template.id === 'nextjs-node' ||
+    template.id === 'python-fastapi' ||
+    template.id === 'go-microservice' ||
+    template.id === 'java-springboot' ||
+    template.id === 'laravel-php'
+  ) {
+    await write('Dockerfile', getDockerfilePreset(template.id));
+  }
 
   if (template.id === 'nestjs-node') {
     await write(
@@ -290,7 +324,7 @@ model ServiceAuditLog {
         {
           name: `wilaya-alger/${slug}`,
           type: 'project',
-          description: `${name} — Application Laravel 13 / PHP 8.4`,
+          description: `${name} — Application Laravel 13 / PHP 8.5`,
           keywords: ['laravel', 'framework', 'php84'],
           license: 'MIT',
           require: {
@@ -1200,6 +1234,7 @@ define('FORCE_SSL_ADMIN', true);
     );
   }
 
+  const archList = template.targetArchitectures.join(',');
   await write(
     'README.md',
     `# ${name}
@@ -1207,11 +1242,33 @@ define('FORCE_SSL_ADMIN', true);
 Projet provisionné automatiquement par **SecOps & Git Sync** (*Cellule Technique de Numérisation · Wilaya d'Alger*).
 
 - **Stack :** ${template.name} (${template.stackLabel})
+- **Image de base vérifiée :** \`${template.runtimeImage}\`
 - **Domaine :** \`${domain}\`
 - **Port :** \`${template.defaultPort}\` · **Healthcheck :** \`${template.healthPath}\`
 - **Architectures cibles :** ${template.targetArchitectures.join(', ')}
 
-## Démarrage Docker durci
+## Construire l'image à déployer
+
+Ce projet embarque son propre \`Dockerfile\` multi-étapes (exécuté en utilisateur non-root) ainsi que \`docker-bake.hcl\`.
+
+### 1. Build local (architecture courante)
+\`\`\`bash
+docker build -t ${slug}:v1.0.0 .
+\`\`\`
+
+### 2. Build multi-architecture (Docker Buildx / Bake)
+\`\`\`bash
+# Build et chargement local (mono-arch)
+docker buildx build --platform linux/amd64 -t ${slug}:v1.0.0 --load .
+
+# Build multi-arch (${archList}) et publication vers votre registre
+docker buildx build --platform ${archList} -t registry.alger.dz/${slug}:v1.0.0 --push .
+
+# Ou via le manifeste docker-bake.hcl généré
+docker buildx bake -f docker-bake.hcl
+\`\`\`
+
+### 3. Démarrage Docker Compose durci
 \`\`\`bash
 cp .env.example .env
 docker compose up -d --build

@@ -1091,3 +1091,24 @@ export interface SecopsOverviewResponse {
   auditLogs: SecopsAuditEntry[];
 }
 
+export type FeedbackCategory = 'bug' | 'feature' | 'ux' | 'security' | 'performance' | 'other';
+export type FeedbackPriority = 'low' | 'medium' | 'high' | 'critical';
+export type FeedbackStatus = 'open' | 'in-review' | 'planned' | 'resolved' | 'closed';
+
+export interface FeedbackItem {
+  id: string;
+  title: string;
+  message: string;
+  category: FeedbackCategory;
+  priority: FeedbackPriority;
+  status: FeedbackStatus;
+  rating: number | null;
+  contextTab: string | null;
+  authorUsername: string;
+  authorDisplayName: string;
+  authorRole: OperatorRole;
+  adminNote: string | null;
+  reviewedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

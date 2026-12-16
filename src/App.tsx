@@ -16,6 +16,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Moon,
   Plus,
   Rocket,
@@ -38,6 +39,7 @@ import { DatabaseStudioView } from './components/DatabaseStudioView';
 import { DeleteProjectModal, type DeleteModalTarget } from './components/DeleteProjectModal';
 import { DeployStudioView, type DeploySubView } from './components/DeployStudioView';
 import { DockerNetworkView } from './components/DockerNetworkView';
+import { FeedbackView } from './components/FeedbackView';
 import { FilesAndDiffView } from './components/FilesAndDiffView';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
 import { InfraProxyFirewallView } from './components/InfraProxyFirewallView';
@@ -58,7 +60,7 @@ import type {
   SyncPolicy,
 } from './types';
 
-type ActiveTab = 'platforms' | 'deploy' | 'sync' | 'docker' | 'team' | 'logs';
+type ActiveTab = 'platforms' | 'deploy' | 'sync' | 'docker' | 'team' | 'logs' | 'feedback';
 type SyncSubView = 'operations' | 'files' | 'ideas';
 type PlatformsSubView = 'probes' | 'infra' | 'sla';
 type DockerSubView = 'containers' | 'observability' | 'db' | 'backups';
@@ -75,6 +77,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { key: 'docker', label: 'Docker', icon: Container },
   { key: 'team', label: 'Équipe', icon: Users, secOpsOnly: true },
   { key: 'logs', label: 'Journal', icon: ScrollText },
+  { key: 'feedback', label: 'Feedback', icon: MessageSquarePlus },
 ];
 
 export default function App() {
@@ -104,6 +107,7 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteModalTarget | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
+  const [feedbackContextTab, setFeedbackContextTab] = useState<string>('general');
 
   useEffect(() => {
     if (!mobileDrawerOpen) return;
@@ -598,6 +602,9 @@ export default function App() {
                       key={key}
                       type="button"
                       onClick={() => {
+                        if (key === 'feedback' && activeTab !== 'feedback') {
+                          setFeedbackContextTab(activeTab);
+                        }
                         setActiveTab(key);
                         setMobileDrawerOpen(false);
                       }}
@@ -861,7 +868,12 @@ export default function App() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setActiveTab(key)}
+                    onClick={() => {
+                      if (key === 'feedback' && activeTab !== 'feedback') {
+                        setFeedbackContextTab(activeTab);
+                      }
+                      setActiveTab(key);
+                    }}
                     className={`relative h-full inline-flex items-center px-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       isActive
                         ? 'text-cyan-600 dark:text-cyan-400'
@@ -1112,6 +1124,13 @@ export default function App() {
             </div>
           ) : activeTab === 'logs' ? (
             <SyncLogsView logs={logs} />
+          ) : activeTab === 'feedback' ? (
+            <FeedbackView
+              userRole={userRole}
+              currentUsername={sessionState.username}
+              initialContextTab={feedbackContextTab}
+              onNotify={notify}
+            />
           ) : !activeRepo ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
               <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
@@ -1282,9 +1301,22 @@ export default function App() {
                 Outil officiel — <strong className="font-semibold text-slate-700 dark:text-slate-300">Cellule Technique de Numérisation · Wilaya d&apos;Alger</strong>
               </span>
             </div>
-            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              SecOps &amp; Git Sync Console
-            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeTab !== 'feedback') setFeedbackContextTab(activeTab);
+                  setActiveTab('feedback');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>Donner un feedback</span>
+              </button>
+              <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                SecOps &amp; Git Sync Console
+              </span>
+            </div>
           </div>
         </footer>
       </div>

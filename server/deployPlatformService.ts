@@ -209,6 +209,7 @@ export function buildComposeFile(opts: {
   hostPort?: number;
   containerPort?: number;
   healthPath?: string;
+  buildFromDockerfile?: boolean;
 }): string {
   const { slug, template, domain, proxyEngine, cpuLimit, memoryLimitMb, hardenRuntime } = opts;
   const containerPort = opts.containerPort || template.defaultPort;
@@ -305,7 +306,7 @@ ${hardenBlock}
     networks:
       - internal_net`
     : `  app:
-    image: ${template.runtimeImage}
+${opts.buildFromDockerfile ? `    build:\n      context: .\n      dockerfile: Dockerfile\n    image: ${slug}:latest` : `    image: ${template.runtimeImage}`}
     container_name: ${slug}-app
     restart: unless-stopped
 ${hardenBlock}
@@ -867,6 +868,12 @@ export async function deployPlatform(input: {
   // 2. Write Compose, Nginx, .gitignore, SECURITY.md & .env.example
   const composePath = path.join(repoDir, 'docker-compose.yml');
   const existingCompose = await fs.readFile(composePath, 'utf-8').catch(() => '');
+  const hasDockerfile =
+    input.sourceMode === 'template' ||
+    (await fs
+      .access(path.join(repoDir, 'Dockerfile'))
+      .then(() => true)
+      .catch(() => false));
   if (!existingCompose || input.sourceMode === 'template') {
     await fs.writeFile(
       composePath,
@@ -881,6 +888,7 @@ export async function deployPlatform(input: {
         hostPort: allocatedHostPort,
         containerPort,
         healthPath,
+        buildFromDockerfile: hasDockerfile,
       }),
       'utf-8'
     );

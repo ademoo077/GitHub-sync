@@ -454,6 +454,7 @@ async function executePipelineSteps(
         hostPort: port,
         containerPort: template.defaultPort,
         healthPath: template.healthPath,
+        buildFromDockerfile: template.id !== 'postgres-redis',
       }),
       'utf-8'
     );
@@ -518,6 +519,11 @@ async function executePipelineSteps(
     await fs.writeFile(
       path.join(repoDir, 'Dockerfile'),
       getDockerfilePreset(template.id === 'nestjs-node' ? 'nestjs' : template.id),
+      'utf-8'
+    );
+    await fs.writeFile(
+      path.join(repoDir, 'docker-bake.hcl'),
+      `group "default" {\n  targets = ["app"]\n}\n\ntarget "app" {\n  context    = "."\n  dockerfile = "Dockerfile"\n  platforms  = [${template.targetArchitectures.map((a) => `"${a}"`).join(', ')}]\n  tags       = ["${slug}:v1.0.0", "${slug}:latest"]\n}\n`,
       'utf-8'
     );
 

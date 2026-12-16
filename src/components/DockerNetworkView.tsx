@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
+  Check,
   Container,
+  Copy,
   FileCode,
   Globe,
   Hammer,
@@ -49,13 +51,13 @@ const ARCH_OPTIONS: ReadonlyArray<{ value: TargetArch; label: string }> = [
   { value: 'linux/arm/v7', label: 'linux/arm/v7 (Edge ARM)' },
 ];
 
-const DOCKERFILE_PRESETS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'nestjs', label: 'NestJS 11 / Node 22' },
-  { id: 'nextjs-node', label: 'Next.js 15 / Node 22' },
-  { id: 'python-fastapi', label: 'FastAPI / Python 3.13' },
-  { id: 'go-microservice', label: 'Go 1.24 Distroless' },
-  { id: 'java-springboot', label: 'Spring Boot 3.4 / Java 21' },
-  { id: 'laravel-php', label: 'Laravel 12 / PHP 8.4' },
+const DOCKERFILE_PRESETS: ReadonlyArray<{ id: string; label: string; baseImage: string }> = [
+  { id: 'nestjs', label: 'NestJS 12 / Node 26 LTS', baseImage: 'node:26-alpine' },
+  { id: 'nextjs-node', label: 'Next.js 16.5 / Node 26 LTS', baseImage: 'node:26-alpine' },
+  { id: 'python-fastapi', label: 'FastAPI 0.165 / Python 3.15', baseImage: 'python:3.15-slim' },
+  { id: 'go-microservice', label: 'Go 1.27 / Distroless Debian 13', baseImage: 'golang:1.27-alpine → static-debian13:nonroot' },
+  { id: 'java-springboot', label: 'Spring Boot 4.2 / Java 25 LTS', baseImage: 'maven:3.9-eclipse-temurin-25-alpine → 25-jre-alpine' },
+  { id: 'laravel-php', label: 'Laravel 13 / PHP 8.5 FPM', baseImage: 'composer:2 → php:8.5-fpm-alpine' },
 ];
 
 const COMPOSE_SNIPPETS: ReadonlyArray<{
@@ -168,6 +170,8 @@ export function DockerNetworkView({
   ]);
   const [dockerfileText, setDockerfileText] = useState('');
   const [dockerBakeHcl, setDockerBakeHcl] = useState<string | null>(null);
+  const [dockerfileExists, setDockerfileExists] = useState(false);
+  const [copiedCmdKey, setCopiedCmdKey] = useState<string | null>(null);
   const [buildingImage, setBuildingImage] = useState(false);
   const [lastBuildResult, setLastBuildResult] = useState<DockerBuildResult | null>(null);
 
@@ -227,6 +231,7 @@ export function DockerNetworkView({
           api.getWorkspaceCompose(repoId),
         ]);
         setDockerfileText(dfRes.dockerfile);
+        setDockerfileExists(dfRes.exists);
         setDockerBakeHcl(dfRes.dockerBakeHcl);
         setComposeYaml(compRes.yaml);
         setComposeFileName(compRes.fileName);
@@ -1197,9 +1202,22 @@ export function DockerNetworkView({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Dockerfile ({selectedRepoId}/Dockerfile)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Dockerfile ({selectedRepoId}/Dockerfile)
+                  </label>
+                  <span
+                    className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                      dockerfileExists
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {dockerfileExists
+                      ? 'Dockerfile propre détecté dans le projet'
+                      : 'Modèle prêt à écrire — cliquez Compiler pour enregistrer'}
+                  </span>
+                </div>
                 <textarea
                   rows={14}
                   value={dockerfileText}
@@ -1207,6 +1225,72 @@ export function DockerNetworkView({
                   spellCheck={false}
                   className="w-full p-3.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] font-mono leading-relaxed"
                 />
+              </div>
+
+              {/* Build Guide for Deployment */}
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-50/40 dark:bg-cyan-950/15 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Comment construire l&apos;image à déployer
+                    </h4>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Tout projet créé depuis un modèle génère son propre <code className="font-mono">Dockerfile</code> multi-étapes (non-root) dans son dossier workspace.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] font-mono">
+                  {[
+                    {
+                      key: 'local',
+                      label: '1. Build local (architecture hôte)',
+                      cmd: `docker build -t ${imageRepoName || 'wilaya-alger/app'}:${imageTag || 'v1.0.0'} .`,
+                    },
+                    {
+                      key: 'buildx',
+                      label: '2. Buildx multi-arch & push registre',
+                      cmd: `docker buildx build --platform ${(targetPlatforms.length ? targetPlatforms : ['linux/amd64', 'linux/arm64']).join(',')} -t ${imageRepoName || 'wilaya-alger/app'}:${imageTag || 'v1.0.0'} --push .`,
+                    },
+                    {
+                      key: 'bake',
+                      label: '3. Build reproductible via docker-bake.hcl',
+                      cmd: `docker buildx bake -f docker-bake.hcl`,
+                    },
+                    {
+                      key: 'compose',
+                      label: '4. Construire & démarrer la stack complète',
+                      cmd: `docker compose up -d --build`,
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.key}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-sans">
+                        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                          {item.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(item.cmd);
+                            setCopiedCmdKey(item.key);
+                            setTimeout(() => setCopiedCmdKey(null), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {copiedCmdKey === item.key ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          Copier
+                        </button>
+                      </div>
+                      <div className="text-cyan-700 dark:text-cyan-300 break-all">{item.cmd}</div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">

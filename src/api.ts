@@ -17,6 +17,10 @@ import type {
   DockerBuildResult,
   DockerImageInfo,
   DockerOverview,
+  FeedbackCategory,
+  FeedbackItem,
+  FeedbackPriority,
+  FeedbackStatus,
   FirewallRule,
   GithubActionRunInfo,
   GithubConfigStatus,
@@ -1090,6 +1094,34 @@ export const api = {
     request<{ waiver: SecopsWaiverRecord }>(`/api/secops/waivers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  // Platform Feedback
+  listFeedbacks: () => request<{ feedbacks: FeedbackItem[] }>('/api/feedbacks'),
+
+  createFeedback: (payload: {
+    title: string;
+    message: string;
+    category: FeedbackCategory;
+    priority: FeedbackPriority;
+    rating?: number | null;
+    contextTab?: string | null;
+  }) =>
+    request<{ feedback: FeedbackItem }>('/api/feedbacks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateFeedback: (
+    id: string,
+    patch: { status?: FeedbackStatus; adminNote?: string | null }
+  ) =>
+    request<{ feedback: FeedbackItem }>(`/api/feedbacks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteFeedback: (id: string) =>
+    request<{ ok: boolean }>(`/api/feedbacks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };
-
-

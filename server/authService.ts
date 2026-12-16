@@ -281,7 +281,7 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
     }
     if (Date.now() > payload.exp) return null;
     if (revokedJtis.has(payload.jti)) return null;
-    const minIat = userTokenInvalidBefore.get(payload.sub);
+    const minIat = userTokenInvalidBefore.get(payload.sub.toLowerCase());
     if (minIat && payload.iat < minIat) return null;
 
     return {
@@ -386,7 +386,7 @@ export async function authenticateOperator(
 
   // 1. Check env-managed primary secops-lead account if configured
   const envCred = getEnvCredential();
-  if (envCred && timingSafeEqualUtf8(username, envCred.username)) {
+  if (envCred && timingSafeEqualUtf8(username.toLowerCase(), envCred.username.toLowerCase())) {
     const passOk = timingSafeEqualUtf8(rawPassword, envCred.password);
     if (!passOk) {
       recordFailure(clientKey);
@@ -407,7 +407,7 @@ export async function authenticateOperator(
     throw new Error('Aucun opérateur configuré. Effectuez la configuration initiale.');
   }
 
-  const target = users.find((u) => timingSafeEqualUtf8(username, u.username));
+  const target = users.find((u) => timingSafeEqualUtf8(username.toLowerCase(), u.username.toLowerCase()));
   if (!target) {
     recordFailure(clientKey);
     throw new Error('Identifiant ou mot de passe incorrect.');
@@ -445,7 +445,7 @@ export async function listTeamUsers(): Promise<TeamUserView[]> {
   const users = await readUsers();
   const views = users.map(toUserView);
   const envCred = getEnvCredential();
-  if (envCred && !views.some((u) => u.username === envCred.username)) {
+  if (envCred && !views.some((u) => u.username.toLowerCase() === envCred.username.toLowerCase())) {
     views.unshift({
       id: 'env-secops-lead',
       username: envCred.username,
@@ -529,7 +529,7 @@ export async function updateTeamUser(
     if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
       throw new Error('Impossible de rétrograder le dernier Responsable SecOps actif.');
     }
-    if (target.username === actorUsername && patch.role !== 'secops-lead') {
+    if (target.username.toLowerCase() === actorUsername.toLowerCase() && patch.role !== 'secops-lead') {
       throw new Error('Vous ne pouvez pas retirer votre propre rôle Responsable SecOps.');
     }
     target.role = patch.role === 'secops-lead' ? 'secops-lead' : 'backend-dev';
@@ -539,7 +539,7 @@ export async function updateTeamUser(
     if (!patch.active && target.role === 'secops-lead' && activeLeadsCount <= 1) {
       throw new Error('Impossible de suspendre le dernier Responsable SecOps actif.');
     }
-    if (!patch.active && target.username === actorUsername) {
+    if (!patch.active && target.username.toLowerCase() === actorUsername.toLowerCase()) {
       throw new Error('Vous ne pouvez pas suspendre votre propre session active.');
     }
     target.active = patch.active;
@@ -565,7 +565,7 @@ export async function updateTeamUser(
     typeof patch.role === 'string' ||
     (typeof patch.password === 'string' && patch.password.length > 0)
   ) {
-    userTokenInvalidBefore.set(target.username, Date.now() + 1);
+    userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
   }
 
   return toUserView(target);
@@ -582,7 +582,7 @@ export async function deleteTeamUser(userId: string, actorUsername: string): Pro
     throw new Error('Compte utilisateur introuvable.');
   }
 
-  if (target.username === actorUsername) {
+  if (target.username.toLowerCase() === actorUsername.toLowerCase()) {
     throw new Error('Vous ne pouvez pas supprimer votre propre compte.');
   }
 
@@ -595,5 +595,5 @@ export async function deleteTeamUser(userId: string, actorUsername: string): Pro
   }
 
   await writeUsers(users.filter((u) => u.id !== userId));
-  userTokenInvalidBefore.set(target.username, Date.now() + 1);
+  userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
 }

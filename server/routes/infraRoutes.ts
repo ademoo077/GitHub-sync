@@ -461,7 +461,8 @@ export function createInfraRouter(): express.Router {
 
   router.post('/api/nodes/:id/test', requireSecOpsLead, async (req, res) => {
     try {
-      const node = await testServerNode(req.params.id);
+      const nodeId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
+      const node = await testServerNode(nodeId);
       res.json({ node });
     } catch (err) {
       sendSafeError(res, err, 'Test SSH échoué', 400);
@@ -470,7 +471,8 @@ export function createInfraRouter(): express.Router {
 
   router.post('/api/nodes/:id/regenerate-key', requireSecOpsLead, async (req, res) => {
     try {
-      const node = await regenerateServerNodeKey(req.params.id);
+      const nodeId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
+      const node = await regenerateServerNodeKey(nodeId);
       res.json({ node });
     } catch (err) {
       sendSafeError(res, err, 'Rotation de clé impossible', 400);
@@ -479,6 +481,7 @@ export function createInfraRouter(): express.Router {
 
   router.post('/api/nodes/:id/exec-check', requireSecOpsLead, async (req, res) => {
     try {
+      const nodeId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
       const commandKey = String(req.body?.commandKey || '') as NodeDiagnosticCommand;
       if (
         !['system-info', 'docker-ps', 'nginx-test', 'disk-space', 'listening-ports'].includes(
@@ -488,7 +491,7 @@ export function createInfraRouter(): express.Router {
         res.status(400).json({ error: 'Commande de diagnostic non autorisée.' });
         return;
       }
-      const result = await execNodeDiagnostic(req.params.id, commandKey);
+      const result = await execNodeDiagnostic(nodeId, commandKey);
       res.json({ result });
     } catch (err) {
       sendSafeError(res, err, 'Diagnostic SSH échoué', 400);
@@ -497,7 +500,8 @@ export function createInfraRouter(): express.Router {
 
   router.delete('/api/nodes/:id', requireSecOpsLead, async (req, res) => {
     try {
-      await removeServerNode(req.params.id);
+      const nodeId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
+      await removeServerNode(nodeId);
       res.json({ ok: true });
     } catch (err) {
       sendSafeError(res, err, 'Suppression impossible', 400);

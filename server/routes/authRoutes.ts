@@ -12,10 +12,12 @@ import {
 } from '../authService.ts';
 import {
   type AuthRequest,
+  clearSessionCookie,
   extractBearer,
   requireAuth,
   requireSecOpsLead,
   sendSafeError,
+  setSessionCookie,
 } from './middleware.ts';
 
 export function createAuthRouter(): express.Router {
@@ -25,6 +27,7 @@ export function createAuthRouter(): express.Router {
     try {
       const status = await getAuthStatus();
       const payload = verifySessionToken(extractBearer(req));
+      if (!payload) clearSessionCookie(req, res);
       res.json({
         authenticated: Boolean(payload),
         initialized: status.initialized,
@@ -47,6 +50,7 @@ export function createAuthRouter(): express.Router {
         return;
       }
       const session = await setupInitialOperator(username, password);
+      setSessionCookie(req, res, session.token);
       res.status(201).json(session);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Configuration impossible';
@@ -64,6 +68,7 @@ export function createAuthRouter(): express.Router {
       }
       const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
       const session = await authenticateOperator(username, password, clientKey);
+      setSessionCookie(req, res, session.token);
       res.json(session);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Connexion refusée';
@@ -74,6 +79,7 @@ export function createAuthRouter(): express.Router {
 
   router.post('/api/auth/logout', (req, res) => {
     revokeSessionToken(extractBearer(req));
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -104,9 +110,10 @@ export function createAuthRouter(): express.Router {
   router.patch('/api/auth/users/:id', requireAuth, requireSecOpsLead, async (req, res) => {
     try {
       const actor = (req as AuthRequest).authUser || '';
+      const userId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
       const { displayName, role, active, password } = req.body || {};
       const user = await updateTeamUser(
-        req.params.id,
+        userId,
         {
           displayName: typeof displayName === 'string' ? displayName : undefined,
           role: role === 'secops-lead' || role === 'backend-dev' ? role : undefined,
@@ -124,7 +131,8 @@ export function createAuthRouter(): express.Router {
   router.delete('/api/auth/users/:id', requireAuth, requireSecOpsLead, async (req, res) => {
     try {
       const actor = (req as AuthRequest).authUser || '';
-      await deleteTeamUser(req.params.id, actor);
+      const userId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
+      await deleteTeamUser(userId, actor);
       res.json({ ok: true });
     } catch (err) {
       sendSafeError(res, err, 'Suppression impossible', 400);

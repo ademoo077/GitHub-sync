@@ -311,4 +311,189 @@ describe('Phases 3, 4 & 6 — Modular Express App, RBAC, SecOps Gate & E2E Pipel
     assert.equal(confirmedCleanup.status, 200);
     assert.equal(confirmedCleanup.data.ok, true);
   });
+
+  it('authenticates usernames case-insensitively and returns canonical username', async () => {
+    const devUpper = await apiJson<{ token: string; username: string; role: string }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: { username: 'DEV_ALGER', password: 'DevPassword#2026' },
+      }
+    );
+    assert.equal(devUpper.status, 200);
+    assert.equal(devUpper.data.username, 'dev_alger');
+    assert.equal(devUpper.data.role, 'backend-dev');
+
+    const leadMixed = await apiJson<{ token: string; username: string; role: string }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: { username: 'Lead_Alger', password: 'StrongPassword#2026' },
+      }
+    );
+    assert.equal(leadMixed.status, 200);
+    assert.equal(leadMixed.data.username, 'lead_alger');
+    assert.equal(leadMixed.data.role, 'secops-lead');
+  });
+
+  it('supports submitting, listing, triaging, and deleting feedbacks with RBAC', async () => {
+    // backend-dev submits feedback
+    const createDev = await apiJson<{
+      feedback: { id: string; title: string; status: string; authorUsername: string; rating: number };
+    }>('/api/feedbacks', {
+      method: 'POST',
+      token: devToken,
+      body: {
+        title: 'Ajouter un export des journaux Docker',
+        message: 'Il serait utile de pouvoir télécharger les logs de build directement.',
+        category: 'feature',
+        priority: 'medium',
+        rating: 5,
+        contextTab: 'docker',
+      },
+    });
+    assert.equal(createDev.status, 201);
+    assert.equal(createDev.data.feedback.status, 'open');
+    assert.equal(createDev.data.feedback.authorUsername, 'dev_alger');
+    assert.equal(createDev.data.feedback.rating, 5);
+    const devFbId = createDev.data.feedback.id;
+
+    // secops-lead submits another feedback
+    const createLead = await apiJson<{ feedback: { id: string } }>('/api/feedbacks', {
+      method: 'POST',
+      token: leadToken,
+      body: {
+        title: 'Vérifier rotation certificats',
+        message: 'Ajouter une alerte 14 jours avant expiration.',
+        category: 'security',
+        priority: 'high',
+        rating: 4,
+      },
+    });
+    assert.equal(createLead.status, 201);
+    const leadFbId = createLead.data.feedback.id;
+
+    // List feedbacks
+    const listRes = await apiJson<{ feedbacks: Array<{ id: string }> }>('/api/feedbacks', {
+      token: devToken,
+    });
+    assert.equal(listRes.status, 200);
+    assert.ok(listRes.data.feedbacks.some((f) => f.id === devFbId));
+    assert.ok(listRes.data.feedbacks.some((f) => f.id === leadFbId));
+
+    // backend-dev cannot update status/adminNote -> 403
+    const devPatchForbidden = await apiJson(`/api/feedbacks/${devFbId}`, {
+      method: 'PATCH',
+      token: devToken,
+      body: { status: 'resolved', adminNote: 'Tentative non autorisée' },
+    });
+    assert.equal(devPatchForbidden.status, 403);
+
+    // secops-lead updates status and adminNote -> 200
+    const leadPatch = await apiJson<{
+      feedback: { status: string; adminNote: string; reviewedBy: string };
+    }>(`/api/feedbacks/${devFbId}`, {
+      method: 'PATCH',
+      token: leadToken,
+      body: { status: 'planned', adminNote: 'Prévu dans le sprint prochain.' },
+    });
+    assert.equal(leadPatch.status, 200);
+    assert.equal(leadPatch.data.feedback.status, 'planned');
+    assert.equal(leadPatch.data.feedback.adminNote, 'Prévu dans le sprint prochain.');
+    assert.equal(leadPatch.data.feedback.reviewedBy, 'lead_alger');
+
+    // backend-dev cannot delete lead's feedback -> 403
+    const devDeleteOther = await apiJson(`/api/feedbacks/${leadFbId}`, {
+      method: 'DELETE',
+      token: devToken,
+    });
+    assert.equal(devDeleteOther.status, 403);
+
+    // backend-dev can delete own feedback -> 200
+    const devDeleteOwn = await apiJson<{ ok: boolean }>(`/api/feedbacks/${devFbId}`, {
+      method: 'DELETE',
+      token: devToken,
+    });
+    assert.equal(devDeleteOwn.status, 200);
+    assert.equal(devDeleteOwn.data.ok, true);
+
+    // secops-lead deletes remaining feedback -> 200
+    const leadDelete = await apiJson<{ ok: boolean }>(`/api/feedbacks/${leadFbId}`, {
+      method: 'DELETE',
+      token: leadToken,
+    });
+    assert.equal(leadDelete.status, 200);
+  });
+
+  it('provides up-to-date Dockerfiles for all 6 frameworks and generates project Dockerfiles + compose build', async () => {
+    const { getDockerfilePreset } = await import('../server/dockerService.ts');
+    const { STACK_TEMPLATES } = await import('../server/templates/stackTemplates.ts');
+    const { scaffoldStackFiles } = await import('../server/templates/stackScaffolder.ts');
+    const { buildComposeFile } = await import('../server/deployPlatformService.ts');
+
+    const expectedBaseImages: Array<{ id: string; pattern: RegExp }> = [
+      { id: 'nestjs-node', pattern: /node:26-alpine/ },
+      { id: 'nextjs-node', pattern: /node:26-alpine/ },
+      { id: 'python-fastapi', pattern: /python:3\.15-slim/ },
+      { id: 'go-microservice', pattern: /golang:1\.27-alpine[\s\S]*distroless\/static-debian13:nonroot/ },
+      { id: 'java-springboot', pattern: /eclipse-temurin:25/ },
+      { id: 'laravel-php', pattern: /php:8\.5-fpm-alpine/ },
+    ];
+
+    for (const item of expectedBaseImages) {
+      const df = getDockerfilePreset(item.id);
+      assert.match(df, item.pattern, `Dockerfile for ${item.id} should match current base image`);
+      assert.match(df, /USER\s+(1000:1000|65532:65532)/, `Dockerfile for ${item.id} must run non-root`);
+
+      const tpl = STACK_TEMPLATES.find((t) => t.id === item.id);
+      assert.ok(tpl, `Template ${item.id} must exist`);
+      const projectDir = path.join(tmpRoot, `scaffold-${item.id}`);
+      await fs.mkdir(projectDir, { recursive: true });
+      const createdFiles = await scaffoldStackFiles({
+        repoDir: projectDir,
+        name: `Sample ${item.id}`,
+        slug: `sample-${item.id}`,
+        domain: `${item.id}.alger.dz`,
+        template: tpl,
+      });
+      assert.ok(createdFiles.includes('Dockerfile'), `${item.id} scaffold must create Dockerfile`);
+      assert.ok(createdFiles.includes('.dockerignore'), `${item.id} scaffold must create .dockerignore`);
+
+      const writtenDf = await fs.readFile(path.join(projectDir, 'Dockerfile'), 'utf-8');
+      assert.match(writtenDf, item.pattern);
+
+      const writtenReadme = await fs.readFile(path.join(projectDir, 'README.md'), 'utf-8');
+      assert.match(writtenReadme, /docker build/);
+
+      const composeYaml = buildComposeFile({
+        slug: `sample-${item.id}`,
+        template: tpl,
+        domain: `${item.id}.alger.dz`,
+        proxyEngine: 'nginx',
+        cpuLimit: '1.0',
+        memoryLimitMb: 512,
+        hardenRuntime: true,
+        buildFromDockerfile: true,
+      });
+      assert.match(composeYaml, /build:\s*\n\s*context:\s*\.\s*\n\s*dockerfile:\s*Dockerfile/);
+    }
+  });
+
+  it('matches /api/repos/github-status and POST /api/repos/github-verify routes cleanly', async () => {
+    const statusRes = await apiJson<{ envTokenConfigured: boolean }>('/api/repos/github-status', {
+      token: leadToken,
+    });
+    assert.equal(statusRes.status, 200);
+    assert.equal(typeof statusRes.data.envTokenConfigured, 'boolean');
+
+    const verifyEmpty = await apiJson<{ valid: boolean; message: string }>('/api/repos/github-verify', {
+      method: 'POST',
+      token: leadToken,
+      body: {},
+    });
+    assert.equal(verifyEmpty.status, 200);
+    assert.equal(typeof verifyEmpty.data.valid, 'boolean');
+    assert.ok(verifyEmpty.data.message.length > 0);
+  });
 });
+
