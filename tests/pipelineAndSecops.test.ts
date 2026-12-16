@@ -495,5 +495,68 @@ describe('Phases 3, 4 & 6 — Modular Express App, RBAC, SecOps Gate & E2E Pipel
     assert.equal(typeof verifyEmpty.data.valid, 'boolean');
     assert.ok(verifyEmpty.data.message.length > 0);
   });
+
+  it('provides complete public presentation architecture steps, launch targets, glossary, and 4 future additions', async () => {
+    const pres = await import('../src/presentation/platformPresentationData.ts');
+    assert.equal(pres.ARCHITECTURE_FLOW_STEPS.length, 4);
+    assert.equal(pres.EXISTING_CAPABILITIES.length, 6);
+    assert.equal(pres.SIMPLE_GLOSSARY.length, 6);
+    assert.equal(pres.FUTURE_ADDITIONS.length, 4);
+
+    for (const cap of pres.EXISTING_CAPABILITIES) {
+      assert.ok(cap.simpleAnalogy.trim().length > 10);
+      assert.ok(cap.target.tab.trim().length > 0);
+      assert.ok(cap.target.launchLabel.trim().length > 0);
+    }
+
+    const futureIds = pres.FUTURE_ADDITIONS.map((f) => f.id);
+    assert.deepEqual(futureIds, [
+      'sms-alerts',
+      'ai-assistant',
+      'budget-dashboard',
+      'mobile-app',
+    ]);
+  });
+
+  it('isolates Latin technical terms inside Arabic prose without breaking BiDi punctuation and ships complete Arabic presentation bundle', async () => {
+    const langMod = await import('../src/i18n/language.tsx');
+    const pres = await import('../src/presentation/platformPresentationData.ts');
+
+    const sample =
+      'حماية الأسرار عبر خزينة .env ونظام Blue / Green مع SecOps & Git Sync عبر HTTP / TLS بنسبة 99.98 % وزمن 92 ms على alger.dz و 24/7.';
+    const segments = langMod.splitMixedTechSegments(sample);
+    const techValues = segments.filter((s) => s.isTech).map((s) => s.value);
+
+    for (const expected of [
+      '.env',
+      'Blue / Green',
+      'SecOps & Git Sync',
+      'HTTP / TLS',
+      '99.98 %',
+      '92 ms',
+      'alger.dz',
+      '24/7',
+    ]) {
+      assert.ok(
+        techValues.includes(expected),
+        `Expected "${expected}" to be isolated as an LTR technical token in Arabic prose; got ${JSON.stringify(techValues)}`
+      );
+    }
+
+    const arBundle = pres.getPresentationBundle('ar');
+    assert.equal(arBundle.architectureSteps.length, 4);
+    assert.equal(arBundle.capabilities.length, 6);
+    assert.equal(arBundle.glossary.length, 6);
+    assert.equal(arBundle.beforeAfter.length, pres.BEFORE_AFTER_COMPARISON.length);
+    assert.equal(arBundle.futureAdditions.length, 4);
+
+    const arCombinedText = JSON.stringify(arBundle);
+    for (const term of ['Docker', 'Blue / Green', '.env', 'SLA', 'Git Sync', 'SecOps', 'SSL']) {
+      assert.ok(
+        arCombinedText.includes(term),
+        `Expected Arabic presentation bundle to preserve standardized technical term "${term}"`
+      );
+    }
+  });
 });
 

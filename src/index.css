@@ -7,18 +7,35 @@
   }
 
   body {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Plus Jakarta Sans", "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  html[dir="rtl"] body {
+    font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
   h1, h2, h3, .font-display {
-    font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
+    font-family: "Outfit", "Cairo", "Plus Jakarta Sans", sans-serif;
     text-wrap: balance;
+  }
+
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] .font-display {
+    font-family: "Cairo", "Outfit", "IBM Plex Sans Arabic", sans-serif;
   }
 
   code, pre, .font-mono {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
+}
+
+.bidi-tech {
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
 }
 
 .tabular-nums {
@@ -31,4 +48,32 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+@keyframes presentationDashFlow {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes presentationDashFlowRtl {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 32;
+  }
+}
+
+.presentation-flow-line {
+  stroke-dasharray: 8 8;
+  animation: presentationDashFlow 1.4s linear infinite;
+}
+
+.presentation-flow-line-rtl {
+  stroke-dasharray: 8 8;
+  animation: presentationDashFlowRtl 1.4s linear infinite;
 }

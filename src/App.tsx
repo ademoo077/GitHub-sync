@@ -19,6 +19,7 @@ import {
   MessageSquarePlus,
   Moon,
   Plus,
+  Presentation,
   Rocket,
   ScrollText,
   Search,
@@ -45,11 +46,14 @@ import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
 import { InfraProxyFirewallView } from './components/InfraProxyFirewallView';
 import { LoginView } from './components/LoginView';
 import { PlatformsSecurityView } from './components/PlatformsSecurityView';
+import { PublicPresentationPage } from './components/PublicPresentationPage';
 import { RepoSettingsPanel } from './components/RepoSettingsPanel';
 import { SlaReportsView } from './components/SlaReportsView';
 import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
 import { TeamManagementView } from './components/TeamManagementView';
+import { LanguageToggle, TechTerm, TechText, useLanguage } from './i18n/language';
+import type { PresentationLaunchTarget } from './presentation/platformPresentationData';
 import type {
   AuthSessionState,
   GithubConfigStatus,
@@ -67,20 +71,31 @@ type DockerSubView = 'containers' | 'observability' | 'db' | 'backups';
 
 const NAV_ITEMS: ReadonlyArray<{
   key: ActiveTab;
-  label: string;
+  labelFr: string;
+  labelAr: string;
   icon: typeof ShieldCheck;
   secOpsOnly?: boolean;
 }> = [
-  { key: 'platforms', label: 'Plateformes', icon: ShieldCheck, secOpsOnly: true },
-  { key: 'deploy', label: 'Déployer', icon: Rocket },
-  { key: 'sync', label: 'Git Sync', icon: GitBranch },
-  { key: 'docker', label: 'Docker', icon: Container },
-  { key: 'team', label: 'Équipe', icon: Users, secOpsOnly: true },
-  { key: 'logs', label: 'Journal', icon: ScrollText },
-  { key: 'feedback', label: 'Feedback', icon: MessageSquarePlus },
+  { key: 'platforms', labelFr: 'Plateformes', labelAr: 'المنصات', icon: ShieldCheck, secOpsOnly: true },
+  { key: 'deploy', labelFr: 'Déployer', labelAr: 'النشر', icon: Rocket },
+  { key: 'sync', labelFr: 'Git Sync', labelAr: 'Git Sync', icon: GitBranch },
+  { key: 'docker', labelFr: 'Docker', labelAr: 'Docker', icon: Container },
+  { key: 'team', labelFr: 'Équipe', labelAr: 'الفريق', icon: Users, secOpsOnly: true },
+  { key: 'logs', labelFr: 'Journal', labelAr: 'السجل', icon: ScrollText },
+  { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus },
 ];
 
+const REPO_STATE_AR: Record<string, string> = {
+  Synchronisé: 'متزامن',
+  Serveur: 'الخادم',
+  Distant: 'عن بُعد',
+  Conflit: 'تعارض',
+  Divergence: 'تباعد',
+};
+
 export default function App() {
+  const { lang } = useLanguage();
+  const isAr = lang === 'ar';
   const [authChecking, setAuthChecking] = useState(true);
   const [sessionState, setSessionState] = useState<AuthSessionState>({
     authenticated: false,
@@ -108,6 +123,32 @@ export default function App() {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [feedbackContextTab, setFeedbackContextTab] = useState<string>('general');
+  const [currentRoute, setCurrentRoute] = useState<'/' | '/presentation'>(() =>
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') === '/presentation'
+      ? '/presentation'
+      : '/'
+  );
+  const [pendingLaunchTarget, setPendingLaunchTarget] =
+    useState<PresentationLaunchTarget | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next =
+        window.location.pathname.replace(/\/+$/, '') === '/presentation' ? '/presentation' : '/';
+      setCurrentRoute(next);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateRoute = useCallback((route: '/' | '/presentation') => {
+    if (window.location.pathname.replace(/\/+$/, '') !== (route === '/' ? '' : route)) {
+      window.history.pushState({}, '', route);
+    }
+    setCurrentRoute(route);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   useEffect(() => {
     if (!mobileDrawerOpen) return;
@@ -244,10 +285,60 @@ export default function App() {
     }
   };
 
+  const applyLaunchTarget = useCallback(
+    (target: PresentationLaunchTarget, role: OperatorRole) => {
+      if (target.secOpsOnly && role !== 'secops-lead') {
+        setActiveTab('deploy');
+        setDeploySubView('catalog');
+        notify(
+          isAr
+            ? `قسم « ${target.launchLabel} » مخصّص لمسؤول SecOps.`
+            : `L'espace « ${target.launchLabel} » est réservé au Responsable SecOps.`,
+          true
+        );
+        return;
+      }
+      setActiveTab(target.tab);
+      if (target.deploySubView) setDeploySubView(target.deploySubView);
+      if (target.platformsSubView) setPlatformsSubView(target.platformsSubView);
+      if (target.dockerSubView) setDockerSubView(target.dockerSubView);
+      if (target.syncSubView) setSyncSubView(target.syncSubView);
+      notify(
+        isAr
+          ? `تم فتح القسم: ${target.launchLabel}`
+          : `Espace ouvert : ${target.launchLabel}`
+      );
+    },
+    [isAr, notify]
+  );
+
+  const handleLaunchFromPresentation = useCallback(
+    (target: PresentationLaunchTarget) => {
+      if (sessionState.authenticated) {
+        navigateRoute('/');
+        applyLaunchTarget(target, sessionState.role || 'secops-lead');
+      } else {
+        setPendingLaunchTarget(target);
+        navigateRoute('/');
+      }
+    },
+    [applyLaunchTarget, navigateRoute, sessionState.authenticated, sessionState.role]
+  );
+
+  if (currentRoute === '/presentation') {
+    return (
+      <PublicPresentationPage
+        isAuthenticated={sessionState.authenticated}
+        onOpenConsole={() => navigateRoute('/')}
+        onLaunchFeature={handleLaunchFromPresentation}
+      />
+    );
+  }
+
   if (authChecking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#06090F] text-slate-500 dark:text-slate-400 text-sm font-mono">
-        Initialisation de la session...
+        {isAr ? 'جاري تهيئة الجلسة...' : 'Initialisation de la session...'}
       </div>
     );
   }
@@ -258,6 +349,8 @@ export default function App() {
         sessionState={sessionState}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onOpenPresentation={() => navigateRoute('/presentation')}
+        pendingLaunchLabel={pendingLaunchTarget?.launchLabel || null}
         onAuthenticated={({ username, role, displayName }) => {
           setSessionState((prev) => ({
             ...prev,
@@ -267,8 +360,13 @@ export default function App() {
             role,
             displayName,
           }));
-          setActiveTab(role === 'backend-dev' ? 'deploy' : 'platforms');
-          setDeploySubView('catalog');
+          if (pendingLaunchTarget) {
+            applyLaunchTarget(pendingLaunchTarget, role);
+            setPendingLaunchTarget(null);
+          } else {
+            setActiveTab(role === 'backend-dev' ? 'deploy' : 'platforms');
+            setDeploySubView('catalog');
+          }
         }}
       />
     );
@@ -277,22 +375,24 @@ export default function App() {
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-[#06090F] dark:text-slate-100">
       {/* Left Sidebar (260px, sticky on desktop >= lg) */}
-      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen w-[260px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
+      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen w-[260px] shrink-0 flex-col border-e border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D]">
         <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center gap-3">
           <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-white border border-slate-200 dark:border-slate-700/80 p-0.5 shrink-0">
             <img
               src="/assets/aistudio/image_3c51aca1.png"
-              alt="Emblème de la Wilaya d'Alger"
+              alt={isAr ? 'شعار ولاية الجزائر' : "Emblème de la Wilaya d'Alger"}
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain"
             />
           </div>
           <div className="min-w-0">
             <div className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
-              SecOps &amp; Git Sync
+              <TechTerm>SecOps &amp; Git Sync</TechTerm>
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              Cellule Tech. · Wilaya d&apos;Alger
+              {isAr
+                ? 'الخلية التقنية · ولاية الجزائر'
+                : "Cellule Tech. · Wilaya d'Alger"}
             </div>
           </div>
         </div>
@@ -300,7 +400,7 @@ export default function App() {
         <div className="p-4 flex-1 overflow-y-auto space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Projets ({repos.length})
+              {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
             </span>
             <button
               type="button"
@@ -308,19 +408,19 @@ export default function App() {
               className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Ajouter
+              {isAr ? 'إضافة' : 'Ajouter'}
             </button>
           </div>
 
           {repos.length > 4 && (
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={repoSearch}
                 onChange={(e) => setRepoSearch(e.target.value)}
-                placeholder="Filtrer les projets..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-slate-800 dark:text-slate-200"
+                placeholder={isAr ? 'تصفية المشاريع...' : 'Filtrer les projets...'}
+                className="w-full ps-8 pe-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-slate-800 dark:text-slate-200"
               />
             </div>
           )}
@@ -344,6 +444,9 @@ export default function App() {
                     : item.stateLabel === 'Conflit' || item.stateLabel === 'Divergence'
                     ? 'text-red-600 dark:text-red-400'
                     : 'text-amber-600 dark:text-amber-400';
+                const displayState = isAr
+                  ? REPO_STATE_AR[item.stateLabel] || item.stateLabel
+                  : item.stateLabel;
                 const linkedDeps = deployments.filter((d) => d.repoId === item.repo.id);
                 return (
                   <div
@@ -357,18 +460,18 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setSelectedId(item.repo.id)}
-                      className="flex-1 min-w-0 text-left px-3 py-2.5 cursor-pointer"
+                      className="flex-1 min-w-0 text-start px-3 py-2.5 cursor-pointer"
                     >
                       <div className="flex items-center gap-2">
                         <FolderGit2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
                         <span className="text-xs font-semibold truncate">{item.repo.name}</span>
                       </div>
-                      <div className="mt-1 pl-6 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-                        <span>{item.currentBranch}</span>
+                      <div className="mt-1 ps-6 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                        <TechTerm mono>{item.currentBranch}</TechTerm>
                         <span aria-hidden="true">·</span>
-                        <span>+{item.ahead}/-{item.behind}</span>
+                        <TechTerm mono>{`+${item.ahead}/-${item.behind}`}</TechTerm>
                         <span aria-hidden="true">·</span>
-                        <span className={stateTone}>{item.stateLabel}</span>
+                        <span className={stateTone}>{displayState}</span>
                       </div>
                     </button>
                     <button
@@ -381,9 +484,9 @@ export default function App() {
                           linkedDeployments: linkedDeps,
                         });
                       }}
-                      title={`Supprimer ${item.repo.name}`}
-                      aria-label={`Supprimer ${item.repo.name}`}
-                      className="mr-1.5 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
+                      title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                      aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                      className="me-1.5 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -394,11 +497,11 @@ export default function App() {
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-              Accès rapides
+              {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
             </div>
             {[
               {
-                label: 'Déploiement 1-Clic',
+                label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
                 icon: Rocket,
                 active: activeTab === 'deploy' && deploySubView === 'catalog',
                 onClick: () => {
@@ -407,7 +510,7 @@ export default function App() {
                 },
               },
               {
-                label: 'Pipeline E2E & SecOps',
+                label: isAr ? 'مسار E2E & SecOps' : 'Pipeline E2E & SecOps',
                 icon: Shield,
                 active: activeTab === 'deploy' && deploySubView === 'secops',
                 onClick: () => {
@@ -416,7 +519,7 @@ export default function App() {
                 },
               },
               {
-                label: 'CI/CD & Previews PR',
+                label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
                 icon: GitPullRequest,
                 active: activeTab === 'deploy' && deploySubView === 'cicd',
                 onClick: () => {
@@ -425,7 +528,7 @@ export default function App() {
                 },
               },
               {
-                label: 'Coffre .env & Secrets',
+                label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
                 icon: Lock,
                 active: activeTab === 'deploy' && deploySubView === 'vault',
                 onClick: () => {
@@ -436,7 +539,7 @@ export default function App() {
               ...(isSecOpsLead
                 ? [
                     {
-                      label: 'Nginx, SSL & Pare-feu',
+                      label: isAr ? 'Nginx، SSL وجدار الحماية' : 'Nginx, SSL & Pare-feu',
                       icon: Flame,
                       active: activeTab === 'platforms' && platformsSubView === 'infra',
                       onClick: () => {
@@ -447,7 +550,7 @@ export default function App() {
                   ]
                 : []),
               {
-                label: 'Observabilité & Shell',
+                label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
                 icon: Cpu,
                 active: activeTab === 'docker' && dockerSubView === 'observability',
                 onClick: () => {
@@ -456,7 +559,7 @@ export default function App() {
                 },
               },
               {
-                label: 'DB, Migrations & SQL',
+                label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
                 icon: Database,
                 active: activeTab === 'docker' && dockerSubView === 'db',
                 onClick: () => {
@@ -467,7 +570,7 @@ export default function App() {
               ...(isSecOpsLead
                 ? [
                     {
-                      label: 'SLA & Rapports PDF',
+                      label: isAr ? 'SLA وتقارير PDF' : 'SLA & Rapports PDF',
                       icon: Activity,
                       active: activeTab === 'platforms' && platformsSubView === 'sla',
                       onClick: () => {
@@ -477,6 +580,12 @@ export default function App() {
                     },
                   ]
                 : []),
+              {
+                label: isAr ? 'العرض التقديمي للمنصة' : 'Présentation Plateforme',
+                icon: Presentation,
+                active: false,
+                onClick: () => navigateRoute('/presentation'),
+              },
             ].map((shortcut) => {
               const Icon = shortcut.icon;
               return (
@@ -491,7 +600,9 @@ export default function App() {
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                  <span className="truncate">{shortcut.label}</span>
+                  <span className="truncate">
+                    <TechText text={shortcut.label} />
+                  </span>
                 </button>
               );
             })}
@@ -502,10 +613,20 @@ export default function App() {
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                {sessionState.displayName || sessionState.username || 'Opérateur'}
+                {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
               </div>
               <div className="text-[11px] font-mono text-cyan-600 dark:text-cyan-400 truncate">
-                {isSecOpsLead ? 'Responsable SecOps' : 'Développeur Backend'}
+                {isSecOpsLead ? (
+                  isAr ? (
+                    <TechText text="مسؤول SecOps" />
+                  ) : (
+                    'Responsable SecOps'
+                  )
+                ) : isAr ? (
+                  <TechText text="مطور Backend" />
+                ) : (
+                  'Développeur Backend'
+                )}
               </div>
             </div>
             <button
@@ -514,35 +635,71 @@ export default function App() {
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-              {darkMode ? 'Clair' : 'Sombre'}
+              {darkMode ? (isAr ? 'فاتح' : 'Clair') : isAr ? 'داكن' : 'Sombre'}
             </button>
           </div>
-          <button
-            type="button"
-            disabled={busyAction === 'pdf-docs'}
-            onClick={() =>
-              runAction('pdf-docs', async () => {
-                await api.downloadPlatformDocsPdf();
-                return 'Documentation complète de la plateforme (PDF) téléchargée.';
-              })
-            }
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 disabled:opacity-60 transition-colors cursor-pointer"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>{busyAction === 'pdf-docs' ? 'Génération PDF...' : 'Documentation PDF'}</span>
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {isAr ? 'لغة الواجهة' : 'Langue'}
+            </span>
+            <LanguageToggle variant="adaptive" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => navigateRoute('/presentation')}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 transition-colors cursor-pointer"
+            >
+              <Presentation className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{isAr ? 'العرض' : 'Présentation'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction === 'pdf-docs'}
+              onClick={() =>
+                runAction('pdf-docs', async () => {
+                  await api.downloadPlatformDocsPdf();
+                  return isAr
+                    ? 'تم تحميل التوثيق الكامل للمنصة بصيغة PDF.'
+                    : 'Documentation complète de la plateforme (PDF) téléchargée.';
+                })
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {busyAction === 'pdf-docs' ? (
+                  'PDF...'
+                ) : isAr ? (
+                  <TechText text="دليل PDF" />
+                ) : (
+                  'Docs PDF'
+                )}
+              </span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleLogout}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Déconnexion
+            {isAr ? 'تسجيل الخروج' : 'Déconnexion'}
           </button>
           <div className="pt-1 text-[10px] font-mono text-slate-400 dark:text-slate-500 text-center leading-snug">
-            Cellule Technique de Numérisation
-            <br />
-            Wilaya d&apos;Alger
+            {isAr ? (
+              <>
+                الخلية التقنية للرقمنة
+                <br />
+                ولاية الجزائر
+              </>
+            ) : (
+              <>
+                Cellule Technique de Numérisation
+                <br />
+                Wilaya d&apos;Alger
+              </>
+            )}
           </div>
         </div>
       </aside>
@@ -553,36 +710,36 @@ export default function App() {
           className="fixed inset-0 z-50 lg:hidden flex"
           role="dialog"
           aria-modal="true"
-          aria-label="Menu de navigation"
+          aria-label={isAr ? 'قائمة التنقل' : 'Menu de navigation'}
         >
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative w-[min(86vw,320px)] max-w-full h-full flex flex-col bg-white dark:bg-[#0C121D] border-r border-slate-200 dark:border-slate-800 shadow-2xl">
+          <aside className="relative w-[min(86vw,320px)] max-w-full h-full flex flex-col bg-white dark:bg-[#0C121D] border-e border-slate-200 dark:border-slate-800 shadow-2xl">
             <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-200 dark:border-slate-700/80 p-0.5 shrink-0">
                   <img
                     src="/assets/aistudio/image_3c51aca1.png"
-                    alt="Emblème de la Wilaya d'Alger"
+                    alt={isAr ? 'شعار ولاية الجزائر' : "Emblème de la Wilaya d'Alger"}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
                 </div>
                 <div className="min-w-0">
                   <div className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                    SecOps &amp; Git Sync
+                    <TechTerm>SecOps &amp; Git Sync</TechTerm>
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    Wilaya d&apos;Alger
+                    {isAr ? 'ولاية الجزائر' : "Wilaya d'Alger"}
                   </div>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(false)}
-                aria-label="Fermer le menu"
+                aria-label={isAr ? 'إغلاق القائمة' : 'Fermer le menu'}
                 className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -593,10 +750,11 @@ export default function App() {
               {/* Primary sections */}
               <div className="space-y-1">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 mb-1.5">
-                  Espaces Principaux
+                  {isAr ? 'الأقسام الرئيسية' : 'Espaces Principaux'}
                 </div>
-                {visibleNavItems.map(({ key, label, icon: Icon }) => {
+                {visibleNavItems.map(({ key, labelFr, labelAr, icon: Icon }) => {
                   const isActive = activeTab === key;
+                  const label = isAr ? labelAr : labelFr;
                   return (
                     <button
                       key={key}
@@ -615,7 +773,9 @@ export default function App() {
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{label}</span>
+                      <span>
+                        <TechText text={label} />
+                      </span>
                     </button>
                   );
                 })}
@@ -625,7 +785,7 @@ export default function App() {
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Projets ({repos.length})
+                    {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
                   </span>
                   <button
                     type="button"
@@ -636,7 +796,7 @@ export default function App() {
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Ajouter
+                    {isAr ? 'إضافة' : 'Ajouter'}
                   </button>
                 </div>
                 <div className="space-y-1">
@@ -658,14 +818,16 @@ export default function App() {
                             setSelectedId(item.repo.id);
                             setMobileDrawerOpen(false);
                           }}
-                          className="flex-1 min-w-0 text-left px-3 py-2.5 cursor-pointer"
+                          className="flex-1 min-w-0 text-start px-3 py-2.5 cursor-pointer"
                         >
                           <div className="flex items-center gap-2">
                             <FolderGit2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
                             <span className="text-xs font-semibold truncate">{item.repo.name}</span>
                           </div>
-                          <div className="mt-1 pl-6 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                            {item.repo.workspacePath || `.git-sync-workspaces/${item.repo.workspaceFolder}`}
+                          <div className="mt-1 ps-6 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                            <TechTerm mono>
+                              {item.repo.workspacePath || `.git-sync-workspaces/${item.repo.workspaceFolder}`}
+                            </TechTerm>
                           </div>
                         </button>
                         <button
@@ -678,8 +840,8 @@ export default function App() {
                               linkedDeployments: linkedDeps,
                             });
                           }}
-                          aria-label={`Supprimer ${item.repo.name}`}
-                          className="mr-1.5 inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
+                          aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                          className="me-1.5 inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -692,11 +854,11 @@ export default function App() {
               {/* Quick shortcuts */}
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 mb-1.5">
-                  Accès rapides
+                  {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
                 </div>
                 {[
                   {
-                    label: 'Déploiement 1-Clic',
+                    label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
                     icon: Rocket,
                     action: () => {
                       setActiveTab('deploy');
@@ -704,7 +866,7 @@ export default function App() {
                     },
                   },
                   {
-                    label: 'CI/CD & Previews PR',
+                    label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
                     icon: GitPullRequest,
                     action: () => {
                       setActiveTab('deploy');
@@ -712,7 +874,7 @@ export default function App() {
                     },
                   },
                   {
-                    label: 'Coffre .env & Secrets',
+                    label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
                     icon: Lock,
                     action: () => {
                       setActiveTab('deploy');
@@ -722,7 +884,7 @@ export default function App() {
                   ...(isSecOpsLead
                     ? [
                         {
-                          label: 'Nginx, SSL & Pare-feu',
+                          label: isAr ? 'Nginx، SSL وجدار الحماية' : 'Nginx, SSL & Pare-feu',
                           icon: Flame,
                           action: () => {
                             setActiveTab('platforms');
@@ -732,7 +894,7 @@ export default function App() {
                       ]
                     : []),
                   {
-                    label: 'Observabilité & Shell',
+                    label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
                     icon: Cpu,
                     action: () => {
                       setActiveTab('docker');
@@ -740,11 +902,18 @@ export default function App() {
                     },
                   },
                   {
-                    label: 'DB, Migrations & SQL',
+                    label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
                     icon: Database,
                     action: () => {
                       setActiveTab('docker');
                       setDockerSubView('db');
+                    },
+                  },
+                  {
+                    label: isAr ? 'العرض التقديمي للمنصة' : 'Présentation Plateforme',
+                    icon: Presentation,
+                    action: () => {
+                      navigateRoute('/presentation');
                     },
                   },
                 ].map((item) => {
@@ -760,21 +929,33 @@ export default function App() {
                       className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 cursor-pointer"
                     >
                       <Icon className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">
+                        <TechText text={item.label} />
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2">
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                    {sessionState.displayName || sessionState.username || 'Opérateur'}
+                    {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
                   </div>
                   <div className="text-[11px] font-mono text-cyan-600 dark:text-cyan-400 truncate">
-                    {isSecOpsLead ? 'Responsable SecOps' : 'Développeur Backend'}
+                    {isSecOpsLead ? (
+                      isAr ? (
+                        <TechText text="مسؤول SecOps" />
+                      ) : (
+                        'Responsable SecOps'
+                      )
+                    ) : isAr ? (
+                      <TechText text="مطور Backend" />
+                    ) : (
+                      'Développeur Backend'
+                    )}
                   </div>
                 </div>
                 <button
@@ -783,8 +964,14 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-                  {darkMode ? 'Clair' : 'Sombre'}
+                  {darkMode ? (isAr ? 'فاتح' : 'Clair') : isAr ? 'داكن' : 'Sombre'}
                 </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {isAr ? 'لغة الواجهة' : 'Langue'}
+                </span>
+                <LanguageToggle variant="adaptive" />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -794,13 +981,15 @@ export default function App() {
                     setMobileDrawerOpen(false);
                     void runAction('pdf-docs', async () => {
                       await api.downloadPlatformDocsPdf();
-                      return 'Documentation complète de la plateforme (PDF) téléchargée.';
+                      return isAr
+                        ? 'تم تحميل التوثيق الكامل للمنصة بصيغة PDF.'
+                        : 'Documentation complète de la plateforme (PDF) téléchargée.';
                     });
                   }}
                   className="inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 text-cyan-700 dark:text-cyan-300 cursor-pointer"
                 >
                   <FileDown className="w-3.5 h-3.5 shrink-0" />
-                  <span>Docs PDF</span>
+                  <span>{isAr ? <TechText text="دليل PDF" /> : 'Docs PDF'}</span>
                 </button>
                 <button
                   type="button"
@@ -811,7 +1000,7 @@ export default function App() {
                   className="inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  <span>Quitter</span>
+                  <span>{isAr ? 'خروج' : 'Quitter'}</span>
                 </button>
               </div>
             </div>
@@ -829,7 +1018,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(true)}
-                aria-label="Ouvrir le menu de navigation"
+                aria-label={isAr ? 'فتح قائمة التنقل' : 'Ouvrir le menu de navigation'}
                 className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 <Menu className="w-4 h-4" />
@@ -837,33 +1026,36 @@ export default function App() {
               <div className="lg:hidden flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-200 dark:border-slate-700/80 p-0.5 shrink-0">
                 <img
                   src="/assets/aistudio/image_3c51aca1.png"
-                  alt="Emblème de la Wilaya d'Alger"
+                  alt={isAr ? 'شعار ولاية الجزائر' : "Emblème de la Wilaya d'Alger"}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain"
                 />
               </div>
               <div className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 min-w-0">
                 <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
-                <span className="hidden sm:inline whitespace-nowrap">Wilaya d&apos;Alger</span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0" />
+                <span className="hidden sm:inline whitespace-nowrap">
+                  {isAr ? 'ولاية الجزائر' : "Wilaya d'Alger"}
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
                 <button
                   type="button"
                   onClick={() => setMobileDrawerOpen(true)}
-                  className="lg:pointer-events-none font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[140px] sm:max-w-[220px] text-left cursor-pointer lg:cursor-default"
+                  className="lg:pointer-events-none font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[140px] sm:max-w-[220px] text-start cursor-pointer lg:cursor-default"
                   title={activeRepo ? activeRepo.repo.workspacePath || activeRepo.repo.name : 'SecOps & Git Sync'}
                 >
-                  {activeRepo ? activeRepo.repo.name : 'SecOps & Git Sync'}
+                  {activeRepo ? activeRepo.repo.name : <TechTerm>SecOps &amp; Git Sync</TechTerm>}
                 </button>
               </div>
             </div>
 
             {/* Zone 2: Primary Navigation with Icons (Desktop >= lg) */}
             <nav
-              aria-label="Navigation principale"
+              aria-label={isAr ? 'التنقل الرئيسي' : 'Navigation principale'}
               className="hidden lg:flex items-center gap-1 h-16"
             >
-              {visibleNavItems.map(({ key, label, icon: Icon }) => {
+              {visibleNavItems.map(({ key, labelFr, labelAr, icon: Icon }) => {
                 const isActive = activeTab === key;
+                const label = isAr ? labelAr : labelFr;
                 return (
                   <button
                     key={key}
@@ -888,7 +1080,9 @@ export default function App() {
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{label}</span>
+                      <span>
+                        <TechText text={label} />
+                      </span>
                     </span>
                     {isActive && (
                       <span
@@ -901,12 +1095,24 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Quick Theme Toggle + Primary CTA */}
+            {/* Zone 3: Quick Language / Theme Toggle + Primary CTA */}
             <div className="flex items-center gap-2 shrink-0">
+              <div className="lg:hidden">
+                <LanguageToggle variant="adaptive" />
+              </div>
+
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
-                aria-label={darkMode ? 'Passer en thème clair' : 'Passer en thème sombre'}
+                aria-label={
+                  darkMode
+                    ? isAr
+                      ? 'التبديل إلى الوضع الفاتح'
+                      : 'Passer en thème clair'
+                    : isAr
+                    ? 'التبديل إلى الوضع الداكن'
+                    : 'Passer en thème sombre'
+                }
                 className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
@@ -928,7 +1134,13 @@ export default function App() {
                   className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
                 />
                 <span className="hidden xs:inline sm:inline">
-                  {busyAction === 'sync' ? 'Sync...' : 'Synchroniser'}
+                  {busyAction === 'sync'
+                    ? isAr
+                      ? 'جاري المزامنة...'
+                      : 'Sync...'
+                    : isAr
+                    ? 'مزامنة'
+                    : 'Synchroniser'}
                 </span>
               </button>
             </div>
@@ -945,13 +1157,15 @@ export default function App() {
                   : 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
               }`}
             >
-              <span>{toast.message}</span>
+              <span>
+                <TechText text={toast.message} />
+              </span>
               <button
                 type="button"
                 onClick={() => setToast(null)}
                 className="text-xs underline shrink-0 cursor-pointer"
               >
-                Fermer
+                {isAr ? 'إغلاق' : 'Fermer'}
               </button>
             </div>
           </div>
@@ -977,7 +1191,7 @@ export default function App() {
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  Sondes &amp; Audit
+                  {isAr ? 'المجسات والتدقيق' : 'Sondes & Audit'}
                 </button>
                 <button
                   type="button"
@@ -989,7 +1203,7 @@ export default function App() {
                   }`}
                 >
                   <Flame className="w-3.5 h-3.5" />
-                  Nginx, SSL &amp; Pare-feu
+                  {isAr ? <TechText text="Nginx، SSL وجدار الحماية" /> : 'Nginx, SSL & Pare-feu'}
                 </button>
                 <button
                   type="button"
@@ -1001,7 +1215,7 @@ export default function App() {
                   }`}
                 >
                   <Activity className="w-3.5 h-3.5" />
-                  SLA &amp; Rapports Officiels
+                  {isAr ? <TechText text="SLA والتقارير الرسمية" /> : 'SLA & Rapports Officiels'}
                 </button>
               </div>
 
@@ -1046,7 +1260,7 @@ export default function App() {
                   }`}
                 >
                   <Container className="w-3.5 h-3.5" />
-                  Studio Docker &amp; Conteneurs
+                  {isAr ? <TechText text="استوديو Docker والحاويات" /> : 'Studio Docker & Conteneurs'}
                 </button>
                 <button
                   type="button"
@@ -1058,7 +1272,7 @@ export default function App() {
                   }`}
                 >
                   <Cpu className="w-3.5 h-3.5" />
-                  Observabilité, Shell &amp; API
+                  {isAr ? <TechText text="المراقبة، Shell و API" /> : 'Observabilité, Shell & API'}
                 </button>
                 <button
                   type="button"
@@ -1070,7 +1284,7 @@ export default function App() {
                   }`}
                 >
                   <Database className="w-3.5 h-3.5" />
-                  DB, Migrations &amp; Console
+                  {isAr ? <TechText text="DB، الترحيل ووحدة التحكم" /> : 'DB, Migrations & Console'}
                 </button>
                 <button
                   type="button"
@@ -1082,7 +1296,7 @@ export default function App() {
                   }`}
                 >
                   <Database className="w-3.5 h-3.5" />
-                  Sauvegardes DB &amp; Volumes
+                  {isAr ? <TechText text="النسخ الاحتياطي لـ DB والأحجام" /> : 'Sauvegardes DB & Volumes'}
                 </button>
               </div>
 
@@ -1135,10 +1349,16 @@ export default function App() {
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
               <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Aucun dépôt connecté sur ce serveur
+                {isAr
+                  ? 'لا يوجد أي مستودع متصل على هذا الخادم'
+                  : 'Aucun dépôt connecté sur ce serveur'}
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Connectez un dépôt GitHub existant, créez un espace Sandbox ou déployez un modèle depuis le catalogue 1-Clic.
+                {isAr ? (
+                  <TechText text="اربط مستودع GitHub قائماً، أو أنشئ مساحة Sandbox، أو انشر قالباً جاهزاً بنقرة واحدة 1-Clic." />
+                ) : (
+                  'Connectez un dépôt GitHub existant, créez un espace Sandbox ou déployez un modèle depuis le catalogue 1-Clic.'
+                )}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -1149,14 +1369,14 @@ export default function App() {
                   }}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
                 >
-                  Déployer depuis le catalogue
+                  {isAr ? 'النشر من الكتالوج' : 'Déployer depuis le catalogue'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(true)}
                   className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
                 >
-                  Connecter un dépôt Git
+                  {isAr ? <TechText text="ربط مستودع Git" /> : 'Connecter un dépôt Git'}
                 </button>
               </div>
             </div>
@@ -1175,7 +1395,7 @@ export default function App() {
                       }`}
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5" />
-                      Opérations Bidirectionnelles
+                      {isAr ? 'المزامنة ثنائية الاتجاه' : 'Opérations Bidirectionnelles'}
                     </button>
                     <button
                       type="button"
@@ -1187,7 +1407,7 @@ export default function App() {
                       }`}
                     >
                       <FileCode2 className="w-3.5 h-3.5" />
-                      Fichiers &amp; Diff
+                      {isAr ? <TechText text="الملفات و Diff" /> : 'Fichiers & Diff'}
                     </button>
                     <button
                       type="button"
@@ -1199,7 +1419,7 @@ export default function App() {
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5" />
-                      Idées &amp; Workflows (6)
+                      {isAr ? 'المسارات الذكية (6)' : 'Idées & Workflows (6)'}
                     </button>
                   </div>
 
@@ -1298,10 +1518,32 @@ export default function App() {
             <div className="flex items-center gap-2">
               <Shield className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
               <span>
-                Outil officiel — <strong className="font-semibold text-slate-700 dark:text-slate-300">Cellule Technique de Numérisation · Wilaya d&apos;Alger</strong>
+                {isAr ? (
+                  <>
+                    أداة رسمية —{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                      الخلية التقنية للرقمنة · ولاية الجزائر
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    Outil officiel —{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                      Cellule Technique de Numérisation · Wilaya d&apos;Alger
+                    </strong>
+                  </>
+                )}
               </span>
             </div>
             <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigateRoute('/presentation')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+              >
+                <Presentation className="w-3.5 h-3.5" />
+                <span>{isAr ? 'العرض التقديمي' : 'Présentation'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1311,10 +1553,10 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
               >
                 <MessageSquarePlus className="w-3.5 h-3.5" />
-                <span>Donner un feedback</span>
+                <span>{isAr ? 'إرسال ملاحظة' : 'Donner un feedback'}</span>
               </button>
               <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                SecOps &amp; Git Sync Console
+                <TechTerm mono>SecOps &amp; Git Sync Console</TechTerm>
               </span>
             </div>
           </div>
