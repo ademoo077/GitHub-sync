@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import fsSync from 'node:fs';
+import https from 'node:https';
 import { createServer as createViteServer } from 'vite';
 import {
   addRepo,
@@ -161,7 +163,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = '0.0.0.0';
+const HOST = process.env.HOST || '0.0.0.0';
 
 async function startServer() {
   await initializeWorkspaces();
@@ -184,10 +186,46 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const SESSION_COOKIE_NAME = 'github_sync_session';
+  const SESSION_COOKIE_MAX_AGE = 12 * 60 * 60;
+
+  const readSessionCookie = (req: express.Request): string | undefined => {
+    const raw = req.headers.cookie;
+    if (!raw) return undefined;
+    for (const part of raw.split(';')) {
+      const [name, ...rest] = part.trim().split('=');
+      if (name === SESSION_COOKIE_NAME) {
+        const value = rest.join('=');
+        try {
+          return decodeURIComponent(value);
+        } catch {
+          return value;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const setSessionCookie = (res: express.Response, token: string): void => {
+    // HttpOnly + SameSite=Lax: survives page refresh, not readable by JS.
+    // No Secure flag so the same cookie works on both local HTTP and local HTTPS.
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Max-Age=${SESSION_COOKIE_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax`
+    );
+  };
+
+  const clearSessionCookie = (res: express.Response): void => {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`
+    );
+  };
+
   const extractBearer = (req: express.Request): string | undefined => {
     const authHeader = req.header('authorization') || '';
-    if (!authHeader.startsWith('Bearer ')) return undefined;
-    return authHeader.slice(7).trim();
+    if (authHeader.startsWith('Bearer ')) return authHeader.slice(7).trim();
+    return readSessionCookie(req);
   };
 
   type AuthRequest = express.Request & {
@@ -200,6 +238,7 @@ async function startServer() {
     const token = extractBearer(req);
     const payload = verifySessionToken(token);
     if (!payload) {
+      clearSessionCookie(res);
       res.status(401).json({ error: 'Authentification requise pour accéder à la console.' });
       return;
     }
@@ -225,6 +264,7 @@ async function startServer() {
     try {
       const status = await getAuthStatus();
       const payload = verifySessionToken(extractBearer(req));
+      if (!payload) clearSessionCookie(res);
       res.json({
         authenticated: Boolean(payload),
         initialized: status.initialized,
@@ -247,6 +287,7 @@ async function startServer() {
         return;
       }
       const session = await setupInitialOperator(username, password);
+      setSessionCookie(res, session.token);
       res.status(201).json(session);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Configuration impossible';
@@ -264,6 +305,7 @@ async function startServer() {
       }
       const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
       const session = await authenticateOperator(username, password, clientKey);
+      setSessionCookie(res, session.token);
       res.json(session);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Connexion refusée';
@@ -274,6 +316,7 @@ async function startServer() {
 
   app.post('/api/auth/logout', (req, res) => {
     revokeSessionToken(extractBearer(req));
+    clearSessionCookie(res);
     res.json({ ok: true });
   });
 
@@ -1592,6 +1635,29 @@ async function startServer() {
   app.listen(PORT, HOST, () => {
     console.log(`Git Sync Manager listening on http://${HOST}:${PORT}`);
   });
+
+  // Optional local HTTPS (self-signed / LAN CA). Enabled when cert files are present.
+  const httpsPort = Number(process.env.HTTPS_PORT) || 8443;
+  const tlsKey = process.env.TLS_KEY_PATH || '';
+  const tlsCert = process.env.TLS_CERT_PATH || '';
+  const tlsCa = process.env.TLS_CA_PATH || '';
+  if (tlsKey && tlsCert && fsSync.existsSync(tlsKey) && fsSync.existsSync(tlsCert)) {
+    const tlsOptions: https.ServerOptions = {
+      key: fsSync.readFileSync(tlsKey),
+      cert: fsSync.readFileSync(tlsCert),
+    };
+    if (tlsCa && fsSync.existsSync(tlsCa)) {
+      // Send the local CA in the chain too; helps clients that do not build the path from a bare leaf.
+      tlsOptions.ca = fsSync.readFileSync(tlsCa);
+    }
+    https
+      .createServer(tlsOptions, app)
+      .listen(httpsPort, HOST, () => {
+        console.log(`Git Sync Manager listening on https://${HOST}:${httpsPort}`);
+      });
+  } else {
+    console.log('HTTPS disabled: TLS_KEY_PATH / TLS_CERT_PATH not configured or files missing');
+  }
 }
 
 startServer().catch((err) => {

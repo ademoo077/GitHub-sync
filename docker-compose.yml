@@ -16,7 +16,10 @@ services:
     container_name: github-sync-console
     restart: unless-stopped
     ports:
-      - "8097:8080"
+      - "0.0.0.0:80:8080"
+      - "0.0.0.0:4443:8443"
+      - "0.0.0.0:8095:8080"
+      - "0.0.0.0:8085:8080"
     environment:
       - PORT=8080
       - NODE_ENV=production
@@ -27,9 +30,14 @@ services:
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-}
       - TZ=${TZ:-Africa/Algiers}
+      - HTTPS_PORT=8443
+      - TLS_KEY_PATH=/app/certs/server.key
+      - TLS_CERT_PATH=/app/certs/server.crt
+      - TLS_CA_PATH=/app/certs/ca.crt
     volumes:
       - ./data-workspaces:/app/.git-sync-workspaces
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./certs:/app/certs:ro
 
 networks:
   internal_net:
