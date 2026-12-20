@@ -15,10 +15,12 @@ import {
   pullFromGithub,
   pushToGithub,
   readRepoFile,
+  removeDefaultGithubOrg,
   removeGithubAppConfiguration,
   removeGlobalGithubPat,
   resolveConflict,
   rollbackToSnapshot,
+  saveDefaultGithubOrg,
   saveGithubAppConfiguration,
   saveGlobalGithubPat,
   simulateGithubRemoteCommit,
@@ -111,6 +113,25 @@ export function createGitGithubRouter(): express.Router {
       res.json({ ok: true });
     } catch (err) {
       sendSafeError(res, err, 'Suppression PAT impossible', 400);
+    }
+  });
+
+  router.put('/api/repos/github-org', requireSecOpsLead, async (req, res) => {
+    try {
+      const org = String(req.body?.org || '');
+      const result = await saveDefaultGithubOrg(org);
+      res.json(result);
+    } catch (err) {
+      sendSafeError(res, err, 'Enregistrement organisation impossible', 400);
+    }
+  });
+
+  router.delete('/api/repos/github-org', requireSecOpsLead, async (_req, res) => {
+    try {
+      await removeDefaultGithubOrg();
+      res.json({ ok: true });
+    } catch (err) {
+      sendSafeError(res, err, 'Suppression organisation impossible', 400);
     }
   });
 

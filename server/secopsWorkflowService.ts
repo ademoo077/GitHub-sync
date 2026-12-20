@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { sanitizeSecretText } from './githubClient.ts';
 
-export type SecopsActorRole = 'secops-lead' | 'backend-dev';
+export type SecopsActorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
 
 export type SecopsWorkflowState =
   | 'requested'
@@ -162,56 +163,43 @@ function defaultPolicy(): SecopsSecurityPolicy {
 }
 
 async function readStore(): Promise<SecopsGovernanceStore> {
-  try {
-    const raw = await fs.readFile(getGovernanceFile(), 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<SecopsGovernanceStore>;
-    return {
-      policy: parsed.policy || defaultPolicy(),
-      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
-      waivers: Array.isArray(parsed.waivers) ? parsed.waivers : [],
-    };
-  } catch {
-    return {
-      policy: defaultPolicy(),
-      requests: [],
-      waivers: [],
-    };
-  }
+  const parsed = await safeReadJson<Partial<SecopsGovernanceStore>>(getGovernanceFile(), {});
+  return {
+    policy: parsed.policy || defaultPolicy(),
+    requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+    waivers: Array.isArray(parsed.waivers) ? parsed.waivers : [],
+  };
 }
 
 async function writeStore(store: SecopsGovernanceStore): Promise<void> {
-  await fs.mkdir(getInfraDir(), { recursive: true });
-  await fs.writeFile(getGovernanceFile(), JSON.stringify(store, null, 2), 'utf-8');
+  await withFileLock(getGovernanceFile(), async () => {
+    await atomicWriteJson(getGovernanceFile(), store, { keepBackup: true });
+  });
 }
 
 export async function appendAuditLog(
   entry: Omit<SecopsAuditEntry, 'id' | 'timestamp'>
 ): Promise<SecopsAuditEntry> {
-  await fs.mkdir(getInfraDir(), { recursive: true });
-  let list: SecopsAuditEntry[] = [];
-  try {
-    const raw = await fs.readFile(getAuditLogFile(), 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) list = parsed;
-  } catch {
-    list = [];
-  }
+  return withFileLock(getAuditLogFile(), async () => {
+    const parsed = await safeReadJson<unknown>(getAuditLogFile(), []);
+    const list: SecopsAuditEntry[] = Array.isArray(parsed) ? parsed : [];
 
-  const record: SecopsAuditEntry = {
-    id: `aud-${crypto.randomBytes(5).toString('hex')}`,
-    category: entry.category,
-    action: sanitizeSecretText(entry.action),
-    actor: entry.actor || 'system',
-    actorRole: entry.actorRole || 'system',
-    target: sanitizeSecretText(entry.target),
-    status: entry.status,
-    detail: sanitizeSecretText(entry.detail),
-    timestamp: new Date().toISOString(),
-  };
+    const record: SecopsAuditEntry = {
+      id: `aud-${crypto.randomBytes(5).toString('hex')}`,
+      category: entry.category,
+      action: sanitizeSecretText(entry.action),
+      actor: entry.actor || 'system',
+      actorRole: entry.actorRole || 'system',
+      target: sanitizeSecretText(entry.target),
+      status: entry.status,
+      detail: sanitizeSecretText(entry.detail),
+      timestamp: new Date().toISOString(),
+    };
 
-  const next = [record, ...list].slice(0, 500);
-  await fs.writeFile(getAuditLogFile(), JSON.stringify(next, null, 2), 'utf-8');
-  return record;
+    const next = [record, ...list].slice(0, 500);
+    await atomicWriteJson(getAuditLogFile(), next, { keepBackup: true });
+    return record;
+  });
 }
 
 export async function listAuditLogs(limit = 100): Promise<SecopsAuditEntry[]> {
@@ -234,7 +222,9 @@ function assertSecopsLead(role: SecopsActorRole, actionLabel: string): void {
 }
 
 export function normalizeActorRole(rawRole?: string): SecopsActorRole {
-  return rawRole === 'secops-lead' ? 'secops-lead' : 'backend-dev';
+  if (rawRole === 'secops-lead') return 'secops-lead';
+  if (rawRole === 'frontend-dev') return 'frontend-dev';
+  return 'backend-dev';
 }
 
 export function evaluateSecurityGate(

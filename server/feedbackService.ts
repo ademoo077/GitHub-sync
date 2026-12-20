@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { OperatorRole } from './authService.ts';
+import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 
 export type FeedbackCategory = 'bug' | 'feature' | 'ux' | 'security' | 'performance' | 'other';
 export type FeedbackPriority = 'low' | 'medium' | 'high' | 'critical';
@@ -68,26 +68,19 @@ function getFeedbacksFile(): string {
 }
 
 async function readFeedbacks(): Promise<FeedbackItem[]> {
-  try {
-    const raw = await fs.readFile(getFeedbacksFile(), 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is FeedbackItem =>
-        Boolean(item) &&
-        typeof item.id === 'string' &&
-        typeof item.title === 'string' &&
-        typeof item.message === 'string'
-    );
-  } catch {
-    return [];
-  }
+  const parsed = await safeReadJson<unknown>(getFeedbacksFile(), []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is FeedbackItem =>
+      Boolean(item) &&
+      typeof item.id === 'string' &&
+      typeof item.title === 'string' &&
+      typeof item.message === 'string'
+  );
 }
 
 async function writeFeedbacks(items: FeedbackItem[]): Promise<void> {
-  const filePath = getFeedbacksFile();
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(items, null, 2), 'utf-8');
+  await atomicWriteJson(getFeedbacksFile(), items, { keepBackup: true });
 }
 
 export async function listFeedbacks(): Promise<FeedbackItem[]> {
@@ -159,9 +152,11 @@ export async function createFeedback(
     updatedAt: now,
   };
 
-  const existing = await readFeedbacks();
-  await writeFeedbacks([item, ...existing]);
-  return item;
+  return withFileLock(getFeedbacksFile(), async () => {
+    const existing = await readFeedbacks();
+    await writeFeedbacks([item, ...existing]);
+    return item;
+  });
 }
 
 export async function updateFeedback(
@@ -179,56 +174,60 @@ export async function updateFeedback(
     );
   }
 
-  const items = await readFeedbacks();
-  const idx = items.findIndex((item) => item.id === id);
-  if (idx === -1) {
-    throw new FeedbackError('Feedback introuvable.', 404);
-  }
-
-  const current = { ...items[idx] };
-
-  if (patch.status !== undefined) {
-    const nextStatus = patch.status as FeedbackStatus;
-    if (!VALID_STATUSES.has(nextStatus)) {
-      throw new FeedbackError('Statut de feedback invalide.', 400);
+  return withFileLock(getFeedbacksFile(), async () => {
+    const items = await readFeedbacks();
+    const idx = items.findIndex((item) => item.id === id);
+    if (idx === -1) {
+      throw new FeedbackError('Feedback introuvable.', 404);
     }
-    current.status = nextStatus;
-  }
 
-  if (patch.adminNote !== undefined) {
-    if (patch.adminNote === null || patch.adminNote === '') {
-      current.adminNote = null;
-    } else if (typeof patch.adminNote === 'string') {
-      const trimmed = patch.adminNote.trim();
-      if (trimmed.length > 1000) {
-        throw new FeedbackError('La note de réponse ne peut pas dépasser 1000 caractères.', 400);
+    const current = { ...items[idx] };
+
+    if (patch.status !== undefined) {
+      const nextStatus = patch.status as FeedbackStatus;
+      if (!VALID_STATUSES.has(nextStatus)) {
+        throw new FeedbackError('Statut de feedback invalide.', 400);
       }
-      current.adminNote = trimmed || null;
+      current.status = nextStatus;
     }
-  }
 
-  current.reviewedBy = actor.username;
-  current.updatedAt = new Date().toISOString();
+    if (patch.adminNote !== undefined) {
+      if (patch.adminNote === null || patch.adminNote === '') {
+        current.adminNote = null;
+      } else if (typeof patch.adminNote === 'string') {
+        const trimmed = patch.adminNote.trim();
+        if (trimmed.length > 1000) {
+          throw new FeedbackError('La note de réponse ne peut pas dépasser 1000 caractères.', 400);
+        }
+        current.adminNote = trimmed || null;
+      }
+    }
 
-  items[idx] = current;
-  await writeFeedbacks(items);
-  return current;
+    current.reviewedBy = actor.username;
+    current.updatedAt = new Date().toISOString();
+
+    items[idx] = current;
+    await writeFeedbacks(items);
+    return current;
+  });
 }
 
 export async function deleteFeedback(id: string, actor: FeedbackActor): Promise<void> {
-  const items = await readFeedbacks();
-  const target = items.find((item) => item.id === id);
-  if (!target) {
-    throw new FeedbackError('Feedback introuvable.', 404);
-  }
+  await withFileLock(getFeedbacksFile(), async () => {
+    const items = await readFeedbacks();
+    const target = items.find((item) => item.id === id);
+    if (!target) {
+      throw new FeedbackError('Feedback introuvable.', 404);
+    }
 
-  const isAuthor = target.authorUsername.toLowerCase() === actor.username.toLowerCase();
-  if (actor.role !== 'secops-lead' && !isAuthor) {
-    throw new FeedbackError(
-      'Vous ne pouvez supprimer que vos propres feedbacks ou disposer du rôle SecOps Lead.',
-      403
-    );
-  }
+    const isAuthor = target.authorUsername.toLowerCase() === actor.username.toLowerCase();
+    if (actor.role !== 'secops-lead' && !isAuthor) {
+      throw new FeedbackError(
+        'Vous ne pouvez supprimer que vos propres feedbacks ou disposer du rôle SecOps Lead.',
+        403
+      );
+    }
 
-  await writeFeedbacks(items.filter((item) => item.id !== id));
+    await writeFeedbacks(items.filter((item) => item.id !== id));
+  });
 }

@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
+import { initAuthSecurityState, normalizeOperatorRole } from './server/authService.ts';
 import { startBackupScheduler } from './server/backupService.ts';
+import { broadcastRealtimeEvent, handleRealtimeStream } from './server/realtimeHub.ts';
 import {
   deployPreviewEnvironment,
   destroyPreviewsForClosedPr,
@@ -19,9 +21,15 @@ import {
 import { createAuthRouter } from './server/routes/authRoutes.ts';
 import { createDeployRouter } from './server/routes/deployRoutes.ts';
 import { createFeedbackRouter } from './server/routes/feedbackRoutes.ts';
+import { createFrontendHubRouter } from './server/routes/frontendHubRoutes.ts';
 import { createGitGithubRouter } from './server/routes/gitGithubRoutes.ts';
 import { createInfraRouter } from './server/routes/infraRoutes.ts';
-import { requireAuth, requireSecOpsLead } from './server/routes/middleware.ts';
+import {
+  type AuthRequest,
+  enforceFrontendDevBoundary,
+  requireAuth,
+  requireSecOpsLead,
+} from './server/routes/middleware.ts';
 import { createObservabilityRouter } from './server/routes/observabilityRoutes.ts';
 import { startSlaProber } from './server/slaReportService.ts';
 
@@ -41,6 +49,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   const startSchedulers = options.startSchedulers !== false;
 
   await initializeWorkspaces();
+  await initAuthSecurityState();
   if (startSchedulers) {
     startBackupScheduler();
     startSlaProber();
@@ -161,6 +170,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
 
       const branchRef = String(req.body?.ref || 'refs/heads/main');
       const result = await handleGithubWebhook(repoFullName, branchRef);
+      broadcastRealtimeEvent({
+        type: 'repos:updated',
+        actor: 'github-webhook',
+        action: 'push',
+        summary: `Push GitHub détecté sur ${repoFullName}`,
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur webhook' });
@@ -169,6 +184,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
 
   // Authentication & team management routes
   app.use(createAuthRouter());
+
+  // Authenticated Server-Sent Events (SSE) stream for live multi-user sync & team presence
+  app.get('/api/events', requireAuth, (req, res) => {
+    const authReq = req as AuthRequest;
+    handleRealtimeStream(req, res, {
+      username: authReq.authUser || 'operator',
+      displayName: authReq.authDisplayName || authReq.authUser || 'Opérateur',
+      role: normalizeOperatorRole(authReq.authRole),
+    });
+  });
 
   // Protect all operational API namespaces
   app.use(
@@ -191,14 +216,32 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
       '/api/cicd',
       '/api/secops',
       '/api/feedbacks',
+      '/api/frontend-hub',
     ],
     requireAuth
   );
 
-  // SecOps-only governance domains (blocked for backend-dev)
+  // SecOps-only governance domains (blocked for backend-dev and frontend-dev)
   app.use(
     ['/api/platforms', '/api/security', '/api/infra', '/api/sla', '/api/storage'],
     requireSecOpsLead
+  );
+
+  // Least-privilege boundary for frontend-dev across shared operational namespaces
+  app.use(
+    [
+      '/api/repos',
+      '/api/deploy',
+      '/api/docker',
+      '/api/vault',
+      '/api/db-studio',
+      '/api/backups',
+      '/api/nodes',
+      '/api/secops',
+      '/api/cicd',
+      '/api/observability',
+    ],
+    enforceFrontendDevBoundary
   );
 
   // Modular API routers
@@ -207,6 +250,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   app.use(createInfraRouter());
   app.use(createObservabilityRouter());
   app.use(createFeedbackRouter());
+  app.use(createFrontendHubRouter());
 
   app.use('/api/{*splat}', (req, res) => {
     res.status(404).json({ error: `Route API introuvable (${req.method} ${req.path}).` });

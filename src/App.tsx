@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
+  Building2,
   ChevronRight,
   Container,
   Cpu,
@@ -13,6 +14,7 @@ import {
   GitBranch,
   GitPullRequest,
   Layers,
+  LayoutTemplate,
   Lock,
   LogOut,
   Menu,
@@ -42,6 +44,8 @@ import { DeployStudioView, type DeploySubView } from './components/DeployStudioV
 import { DockerNetworkView } from './components/DockerNetworkView';
 import { FeedbackView } from './components/FeedbackView';
 import { FilesAndDiffView } from './components/FilesAndDiffView';
+import { FrontendSyncHubView } from './components/FrontendSyncHubView';
+import { GithubOrgWizardModal } from './components/GithubOrgWizardModal';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
 import { InfraProxyFirewallView } from './components/InfraProxyFirewallView';
 import { LoginView } from './components/LoginView';
@@ -51,7 +55,15 @@ import { RepoSettingsPanel } from './components/RepoSettingsPanel';
 import { SlaReportsView } from './components/SlaReportsView';
 import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
+import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
 import { TeamManagementView } from './components/TeamManagementView';
+import {
+  ToastCenter,
+  buildSmartToast,
+  type ToastInput,
+  type ToastItem,
+} from './components/ToastCenter';
+import { useRealtimeSync, type RealtimeEvent } from './hooks/useRealtimeSync';
 import { LanguageToggle, TechTerm, TechText, useLanguage } from './i18n/language';
 import type { PresentationLaunchTarget } from './presentation/platformPresentationData';
 import type {
@@ -64,7 +76,15 @@ import type {
   SyncPolicy,
 } from './types';
 
-type ActiveTab = 'platforms' | 'deploy' | 'sync' | 'docker' | 'team' | 'logs' | 'feedback';
+type ActiveTab =
+  | 'platforms'
+  | 'deploy'
+  | 'frontend-hub'
+  | 'sync'
+  | 'docker'
+  | 'team'
+  | 'logs'
+  | 'feedback';
 type SyncSubView = 'operations' | 'files' | 'ideas';
 type PlatformsSubView = 'probes' | 'infra' | 'sla';
 type DockerSubView = 'containers' | 'observability' | 'db' | 'backups';
@@ -75,11 +95,13 @@ const NAV_ITEMS: ReadonlyArray<{
   labelAr: string;
   icon: typeof ShieldCheck;
   secOpsOnly?: boolean;
+  hideForFrontend?: boolean;
 }> = [
   { key: 'platforms', labelFr: 'Plateformes', labelAr: 'المنصات', icon: ShieldCheck, secOpsOnly: true },
-  { key: 'deploy', labelFr: 'Déployer', labelAr: 'النشر', icon: Rocket },
+  { key: 'deploy', labelFr: 'Déployer', labelAr: 'النشر', icon: Rocket, hideForFrontend: true },
+  { key: 'frontend-hub', labelFr: 'API & Front', labelAr: 'API والواجهة', icon: LayoutTemplate },
   { key: 'sync', labelFr: 'Git Sync', labelAr: 'Git Sync', icon: GitBranch },
-  { key: 'docker', labelFr: 'Docker', labelAr: 'Docker', icon: Container },
+  { key: 'docker', labelFr: 'Docker', labelAr: 'Docker', icon: Container, hideForFrontend: true },
   { key: 'team', labelFr: 'Équipe', labelAr: 'الفريق', icon: Users, secOpsOnly: true },
   { key: 'logs', labelFr: 'Journal', labelAr: 'السجل', icon: ScrollText },
   { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus },
@@ -116,8 +138,13 @@ export default function App() {
   const [syncSubView, setSyncSubView] = useState<SyncSubView>('operations');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [hubRealtimeTick, setHubRealtimeTick] = useState(0);
+  const [feedbackRealtimeTick, setFeedbackRealtimeTick] = useState(0);
+  const [teamRealtimeTick, setTeamRealtimeTick] = useState(0);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [orgWizardOpen, setOrgWizardOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteModalTarget | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -159,12 +186,55 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileDrawerOpen]);
 
-  const notify = useCallback((message: string, isError = false) => {
-    setToast({ message, isError });
-    setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const clearToasts = useCallback(() => {
+    setToasts([]);
+  }, []);
+
+  const pushToast = useCallback((input: ToastInput) => {
+    const now = Date.now();
+    const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const nextItem: ToastItem = {
+      id,
+      tone: input.tone || 'info',
+      title: input.title || (input.tone === 'error' ? 'Erreur' : 'Notification'),
+      message: input.message,
+      detail: input.detail,
+      durationMs: input.durationMs ?? (input.tone === 'error' ? 8000 : 4500),
+      createdAt: now,
+      action: input.action,
+    };
+    setToasts((prev) => {
+      // Avoid spamming duplicate toast messages back-to-back
+      const hasRecentDup = prev.some(
+        (p) => p.message === nextItem.message && p.tone === nextItem.tone && now - p.createdAt < 1200
+      );
+      if (hasRecentDup) return prev;
+      return [...prev.slice(-3), nextItem];
+    });
+  }, []);
+
+  const notify = useCallback(
+    (message: string, isError = false, overrides?: Partial<ToastInput>) => {
+      pushToast(buildSmartToast(message, isError, isAr, overrides));
+    },
+    [isAr, pushToast]
+  );
+
+  useEffect(() => {
+    if (!sessionState.authenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sessionState.authenticated]);
 
   const checkSession = useCallback(async () => {
     try {
@@ -172,6 +242,12 @@ export default function App() {
       setSessionState(s);
       if (s.authenticated && s.role === 'backend-dev') {
         setActiveTab((prev) => (prev === 'platforms' || prev === 'team' ? 'deploy' : prev));
+      } else if (s.authenticated && s.role === 'frontend-dev') {
+        setActiveTab((prev) =>
+          prev === 'platforms' || prev === 'team' || prev === 'deploy' || prev === 'docker'
+            ? 'frontend-hub'
+            : prev
+        );
       }
     } catch {
       setSessionState({ authenticated: false, initialized: true, envManaged: false });
@@ -182,27 +258,40 @@ export default function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setSessionState((prev) => ({
-        ...prev,
-        authenticated: false,
-        initialized: true,
-        username: undefined,
-        role: undefined,
-        displayName: undefined,
-      }));
+      setSessionState((prev) => {
+        if (prev.authenticated) {
+          pushToast({
+            tone: 'warning',
+            title: isAr ? 'انتهت الجلسة' : 'Session expirée',
+            message: isAr
+              ? 'يرجى إعادة تسجيل الدخول لمواصلة العمل.'
+              : 'Votre session a expiré. Veuillez vous reconnecter.',
+            durationMs: 7000,
+          });
+        }
+        return {
+          ...prev,
+          authenticated: false,
+          initialized: true,
+          username: undefined,
+          role: undefined,
+          displayName: undefined,
+        };
+      });
     });
     void checkSession();
     return () => setUnauthorizedHandler(null);
-  }, [checkSession]);
+  }, [checkSession, isAr, pushToast]);
 
   const refreshAll = useCallback(async () => {
     if (!sessionState.authenticated) return;
     try {
+      const canReadGhStatus = sessionState.role !== 'frontend-dev';
       const [{ repos: repoList }, { logs: logList }, depRes, ghRes] = await Promise.all([
         api.listRepos(),
         api.getLogs(),
         api.listDeployments().catch(() => ({ deployments: [] as PlatformDeploymentRecord[] })),
-        api.getGithubStatus().catch(() => null),
+        canReadGhStatus ? api.getGithubStatus().catch(() => null) : Promise.resolve(null),
       ]);
       setRepos(repoList);
       setLogs(logList);
@@ -217,7 +306,58 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [notify, sessionState.authenticated]);
+  }, [notify, sessionState.authenticated, sessionState.role]);
+
+  const handleRealtimeEvent = useCallback(
+    (event: RealtimeEvent) => {
+      const isRemote =
+        !event.actor ||
+        !sessionState.username ||
+        event.actor.toLowerCase() !== sessionState.username.toLowerCase();
+
+      if (event.type === 'frontend-hub:updated') {
+        setHubRealtimeTick((n) => n + 1);
+        if (isRemote && event.summary) {
+          pushToast({
+            tone: 'info',
+            title: isAr
+              ? `تحديث فوري · ${event.actorDisplayName || event.actor || 'فريق'}`
+              : `Sync temps réel · ${event.actorDisplayName || event.actor || 'Équipe'}`,
+            message: event.summary,
+            durationMs: 3600,
+          });
+        }
+      } else if (event.type === 'feedback:updated') {
+        setFeedbackRealtimeTick((n) => n + 1);
+        if (isRemote && event.summary) {
+          pushToast({
+            tone: 'info',
+            title: isAr ? 'ملاحظات الفريق' : 'Feedback équipe',
+            message: event.summary,
+            durationMs: 3600,
+          });
+        }
+      } else if (event.type === 'team:updated') {
+        setTeamRealtimeTick((n) => n + 1);
+      } else if (event.type === 'repos:updated' || event.type === 'deployments:updated') {
+        void refreshAll();
+        if (isRemote && event.summary) {
+          pushToast({
+            tone: 'info',
+            title: isAr ? 'تحديث المستودع' : 'Mise à jour live',
+            message: event.summary,
+            durationMs: 3800,
+          });
+        }
+      }
+    },
+    [isAr, pushToast, refreshAll, sessionState.username]
+  );
+
+  const { connected: realtimeConnected, onlineOperators } = useRealtimeSync({
+    enabled: sessionState.authenticated,
+    onEvent: handleRealtimeEvent,
+  });
 
   useEffect(() => {
     if (sessionState.authenticated) {
@@ -247,43 +387,262 @@ export default function App() {
       role: undefined,
       displayName: undefined,
     }));
+    pushToast({
+      tone: 'info',
+      title: isAr ? 'تم تسجيل الخروج' : 'Déconnexion effectuée',
+      message: isAr
+        ? 'تم إنهاء جلستك بأمان.'
+        : 'Votre session a été fermée en toute sécurité.',
+      durationMs: 3500,
+    });
   };
 
   const userRole: OperatorRole = sessionState.role || 'secops-lead';
   const isSecOpsLead = userRole === 'secops-lead';
-  const visibleNavItems = NAV_ITEMS.filter((item) => !item.secOpsOnly || isSecOpsLead);
+  const isFrontendDev = userRole === 'frontend-dev';
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.secOpsOnly && !isSecOpsLead) return false;
+    if (item.hideForFrontend && isFrontendDev) return false;
+    return true;
+  });
 
   useEffect(() => {
     if (!sessionState.authenticated) return;
     if (!isSecOpsLead && (activeTab === 'platforms' || activeTab === 'team')) {
-      setActiveTab('deploy');
+      setActiveTab(isFrontendDev ? 'frontend-hub' : 'deploy');
+    } else if (isFrontendDev && (activeTab === 'deploy' || activeTab === 'docker')) {
+      setActiveTab('frontend-hub');
     }
-  }, [activeTab, isSecOpsLead, sessionState.authenticated]);
+  }, [activeTab, isFrontendDev, isSecOpsLead, sessionState.authenticated]);
 
   const activeRepo = repos.find((r) => r.repo.id === selectedId) || repos[0] || null;
 
   useEffect(() => {
-    if (!sessionState.authenticated || !activeRepo || !activeRepo.repo.policy.driftIntervalMinutes) return;
+    if (
+      !sessionState.authenticated ||
+      isFrontendDev ||
+      !activeRepo ||
+      !activeRepo.repo.policy.driftIntervalMinutes
+    ) {
+      return;
+    }
     const ms = activeRepo.repo.policy.driftIntervalMinutes * 60 * 1000;
     const timer = setInterval(() => {
       void api.fetchRepo(activeRepo.repo.id).then(() => refreshAll()).catch(() => {});
     }, ms);
     return () => clearInterval(timer);
-  }, [sessionState.authenticated, activeRepo?.repo.id, activeRepo?.repo.policy.driftIntervalMinutes, refreshAll]);
+  }, [
+    sessionState.authenticated,
+    isFrontendDev,
+    activeRepo?.repo.id,
+    activeRepo?.repo.policy.driftIntervalMinutes,
+    refreshAll,
+  ]);
 
   const runAction = async (label: string, fn: () => Promise<string | void>) => {
     setBusyAction(label);
     try {
       const msg = await fn();
       await refreshAll();
-      if (msg) notify(msg);
+      if (msg) notify(msg, false);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Opération échouée', true);
+      const errMsg = err instanceof Error ? err.message : isAr ? 'فشلت العملية.' : 'Opération échouée';
+      notify(errMsg, true);
       await refreshAll();
     } finally {
       setBusyAction(null);
     }
   };
+
+  const toggleDarkMode = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      pushToast({
+        tone: 'info',
+        title: isAr ? 'المظهر' : 'Apparence',
+        message: next
+          ? isAr
+            ? 'تم تفعيل الوضع الداكن.'
+            : 'Thème sombre activé.'
+          : isAr
+          ? 'تم تفعيل الوضع الفاتح.'
+          : 'Thème clair activé.',
+        durationMs: 2400,
+      });
+      return next;
+    });
+  }, [isAr, pushToast]);
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [];
+
+    if (!isFrontendDev) {
+      items.push({
+        id: 'act-new-repo',
+        group: 'actions',
+        label: isAr ? 'مشروع جديد / استنساخ مستودع' : 'Nouveau projet / Ajouter un dépôt',
+        description: isAr ? 'ربط مشروع محلي أو مستودع GitHub' : 'Créer ou lier un dépôt Git à la console',
+        keywords: 'repo add create clone new projet dépôt',
+        icon: Plus,
+        onSelect: () => setAddModalOpen(true),
+      });
+      if (activeRepo) {
+        items.push({
+          id: 'act-sync',
+          group: 'actions',
+          label: isAr ? `مزامنة ${activeRepo.repo.name}` : `Synchroniser ${activeRepo.repo.name}`,
+          description: isAr ? 'Pull & Push فوري مع GitHub' : 'Exécuter Pull & Push sur le projet actif',
+          keywords: 'sync git pull push fetch synchroniser',
+          icon: ArrowLeftRight,
+          onSelect: () => {
+            void runAction('sync', async () => {
+              const res = await api.sync(activeRepo.repo.id);
+              return res.message;
+            });
+          },
+        });
+      }
+      if (isSecOpsLead) {
+        items.push({
+          id: 'act-org-wizard',
+          group: 'actions',
+          label: isAr ? 'ربط منظمة GitHub' : 'Assistant Org GitHub',
+          description: githubStatus?.defaultOrg
+            ? `@${githubStatus.defaultOrg}`
+            : isAr
+            ? 'إعداد سريع للمنظمة المحلية'
+            : 'Configurer et lier une organisation GitHub',
+          keywords: 'github org wizard organisation lier token app',
+          icon: Building2,
+          onSelect: () => setOrgWizardOpen(true),
+        });
+      }
+    }
+
+    items.push(
+      {
+        id: 'act-refresh',
+        group: 'actions',
+        label: isAr ? 'تحديث البيانات' : 'Actualiser les données',
+        description: isAr ? 'إعادة جلب المشاريع والسجلات' : 'Recharger les dépôts, déploiements et journaux',
+        keywords: 'refresh reload actualiser recharger',
+        icon: Activity,
+        onSelect: () => {
+          void refreshAll().then(() =>
+            pushToast({
+              tone: 'success',
+              title: isAr ? 'تم التحديث' : 'Actualisé',
+              message: isAr ? 'تم تحديث بيانات المنصة.' : 'Les données de la console sont à jour.',
+              durationMs: 2600,
+            })
+          );
+        },
+      },
+      {
+        id: 'act-pdf',
+        group: 'actions',
+        label: isAr ? 'تحميل دليل المنصة PDF' : 'Télécharger la documentation PDF',
+        description: isAr ? 'توثيق كامل للمنصة' : 'Guide complet de la plateforme Cellule Numérisation',
+        keywords: 'pdf docs documentation guide export',
+        icon: FileDown,
+        onSelect: () => {
+          void runAction('pdf-docs', async () => {
+            await api.downloadPlatformDocsPdf();
+            return isAr
+              ? 'تم تحميل التوثيق الكامل للمنصة بصيغة PDF.'
+              : 'Documentation complète de la plateforme (PDF) téléchargée.';
+          });
+        },
+      },
+      {
+        id: 'act-theme',
+        group: 'actions',
+        label: darkMode
+          ? isAr
+            ? 'التبديل إلى الوضع الفاتح'
+            : 'Passer en thème clair'
+          : isAr
+          ? 'التبديل إلى الوضع الداكن'
+          : 'Passer en thème sombre',
+        keywords: 'theme dark light mode clair sombre apparence',
+        icon: darkMode ? Sun : Moon,
+        onSelect: toggleDarkMode,
+      },
+      {
+        id: 'act-presentation',
+        group: 'actions',
+        label: isAr ? 'فتح العرض التقديمي' : 'Ouvrir la présentation',
+        description: isAr ? 'عرض شامل لميزات المنصة' : 'Page de présentation de la plateforme',
+        keywords: 'presentation demo showcase عرض',
+        icon: Presentation,
+        onSelect: () => navigateRoute('/presentation'),
+      },
+      {
+        id: 'act-logout',
+        group: 'actions',
+        label: isAr ? 'تسجيل الخروج' : 'Se déconnecter',
+        keywords: 'logout quit exit deconnexion sortir',
+        icon: LogOut,
+        onSelect: () => void handleLogout(),
+      }
+    );
+
+    // Navigation items strictly respecting user role
+    for (const nav of visibleNavItems) {
+      items.push({
+        id: `nav-${nav.key}`,
+        group: 'navigation',
+        label: isAr ? nav.labelAr : nav.labelFr,
+        description: isAr ? 'الانتقال إلى هذا القسم' : `Ouvrir l’espace ${nav.labelFr}`,
+        keywords: `${nav.key} ${nav.labelFr} ${nav.labelAr}`,
+        icon: nav.icon,
+        onSelect: () => {
+          if (nav.key === 'feedback' && activeTab !== 'feedback') {
+            setFeedbackContextTab(activeTab);
+          }
+          setActiveTab(nav.key);
+        },
+      });
+    }
+
+    // Projects
+    for (const r of repos) {
+      items.push({
+        id: `repo-${r.repo.id}`,
+        group: 'projects',
+        label: r.repo.name,
+        description: `${r.currentBranch} · ${r.stateLabel}`,
+        keywords: `${r.repo.name} ${r.repo.id} ${r.repo.githubOwnerRepo || ''}`,
+        icon: FolderGit2,
+        onSelect: () => {
+          setSelectedId(r.repo.id);
+          if (isFrontendDev) setActiveTab('frontend-hub');
+          pushToast({
+            tone: 'info',
+            title: isAr ? 'المشروع النشط' : 'Projet sélectionné',
+            message: r.repo.name,
+            durationMs: 2200,
+          });
+        },
+      });
+    }
+
+    return items;
+  }, [
+    activeRepo,
+    activeTab,
+    darkMode,
+    githubStatus?.defaultOrg,
+    isAr,
+    isFrontendDev,
+    isSecOpsLead,
+    navigateRoute,
+    pushToast,
+    refreshAll,
+    repos,
+    toggleDarkMode,
+    visibleNavItems,
+  ]);
 
   const applyLaunchTarget = useCallback(
     (target: PresentationLaunchTarget, role: OperatorRole) => {
@@ -348,7 +707,7 @@ export default function App() {
       <LoginView
         sessionState={sessionState}
         darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onToggleDarkMode={toggleDarkMode}
         onOpenPresentation={() => navigateRoute('/presentation')}
         pendingLaunchLabel={pendingLaunchTarget?.launchLabel || null}
         onAuthenticated={({ username, role, displayName }) => {
@@ -364,7 +723,13 @@ export default function App() {
             applyLaunchTarget(pendingLaunchTarget, role);
             setPendingLaunchTarget(null);
           } else {
-            setActiveTab(role === 'backend-dev' ? 'deploy' : 'platforms');
+            setActiveTab(
+              role === 'frontend-dev'
+                ? 'frontend-hub'
+                : role === 'backend-dev'
+                ? 'deploy'
+                : 'platforms'
+            );
             setDeploySubView('catalog');
           }
         }}
@@ -402,14 +767,16 @@ export default function App() {
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
             </span>
-            <button
-              type="button"
-              onClick={() => setAddModalOpen(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {isAr ? 'إضافة' : 'Ajouter'}
-            </button>
+            {!isFrontendDev && (
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isAr ? 'إضافة' : 'Ajouter'}
+              </button>
+            )}
           </div>
 
           {repos.length > 4 && (
@@ -474,22 +841,24 @@ export default function App() {
                         <span className={stateTone}>{displayState}</span>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDeleteTarget({
-                          mode: 'repo',
-                          repo: item,
-                          linkedDeployments: linkedDeps,
-                        });
-                      }}
-                      title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                      aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                      className="me-1.5 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!isFrontendDev && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget({
+                            mode: 'repo',
+                            repo: item,
+                            linkedDeployments: linkedDeps,
+                          });
+                        }}
+                        title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                        aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                        className="me-1.5 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -500,42 +869,78 @@ export default function App() {
               {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
             </div>
             {[
+              ...(isSecOpsLead
+                ? [
+                    {
+                      label: isAr
+                        ? githubStatus?.defaultOrg
+                          ? `منظمة GitHub (@${githubStatus.defaultOrg})`
+                          : 'ربط منظمة GitHub'
+                        : githubStatus?.defaultOrg
+                        ? `Org GitHub (@${githubStatus.defaultOrg})`
+                        : 'Lier Org GitHub',
+                      icon: Building2,
+                      active: orgWizardOpen,
+                      onClick: () => setOrgWizardOpen(true),
+                    },
+                  ]
+                : []),
               {
-                label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
-                icon: Rocket,
-                active: activeTab === 'deploy' && deploySubView === 'catalog',
-                onClick: () => {
-                  setActiveTab('deploy');
-                  setDeploySubView('catalog');
-                },
+                label: isAr ? 'مركز API والواجهة' : 'Frontend Hub & API',
+                icon: LayoutTemplate,
+                active: activeTab === 'frontend-hub',
+                onClick: () => setActiveTab('frontend-hub'),
               },
-              {
-                label: isAr ? 'مسار E2E & SecOps' : 'Pipeline E2E & SecOps',
-                icon: Shield,
-                active: activeTab === 'deploy' && deploySubView === 'secops',
-                onClick: () => {
-                  setActiveTab('deploy');
-                  setDeploySubView('secops');
-                },
-              },
-              {
-                label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
-                icon: GitPullRequest,
-                active: activeTab === 'deploy' && deploySubView === 'cicd',
-                onClick: () => {
-                  setActiveTab('deploy');
-                  setDeploySubView('cicd');
-                },
-              },
-              {
-                label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
-                icon: Lock,
-                active: activeTab === 'deploy' && deploySubView === 'vault',
-                onClick: () => {
-                  setActiveTab('deploy');
-                  setDeploySubView('vault');
-                },
-              },
+              ...(!isFrontendDev
+                ? [
+                    {
+                      label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
+                      icon: Rocket,
+                      active: activeTab === 'deploy' && deploySubView === 'catalog',
+                      onClick: () => {
+                        setActiveTab('deploy');
+                        setDeploySubView('catalog');
+                      },
+                    },
+                    {
+                      label: isAr ? 'مسار E2E & SecOps' : 'Pipeline E2E & SecOps',
+                      icon: Shield,
+                      active: activeTab === 'deploy' && deploySubView === 'secops',
+                      onClick: () => {
+                        setActiveTab('deploy');
+                        setDeploySubView('secops');
+                      },
+                    },
+                    {
+                      label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
+                      icon: GitPullRequest,
+                      active: activeTab === 'deploy' && deploySubView === 'cicd',
+                      onClick: () => {
+                        setActiveTab('deploy');
+                        setDeploySubView('cicd');
+                      },
+                    },
+                    {
+                      label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
+                      icon: Lock,
+                      active: activeTab === 'deploy' && deploySubView === 'vault',
+                      onClick: () => {
+                        setActiveTab('deploy');
+                        setDeploySubView('vault');
+                      },
+                    },
+                  ]
+                : [
+                    {
+                      label: isAr ? 'تصفح الملفات (قراءة)' : 'Fichiers projet (lecture)',
+                      icon: FileCode2,
+                      active: activeTab === 'sync',
+                      onClick: () => {
+                        setActiveTab('sync');
+                        setSyncSubView('files');
+                      },
+                    },
+                  ]),
               ...(isSecOpsLead
                 ? [
                     {
@@ -549,24 +954,28 @@ export default function App() {
                     },
                   ]
                 : []),
-              {
-                label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
-                icon: Cpu,
-                active: activeTab === 'docker' && dockerSubView === 'observability',
-                onClick: () => {
-                  setActiveTab('docker');
-                  setDockerSubView('observability');
-                },
-              },
-              {
-                label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
-                icon: Database,
-                active: activeTab === 'docker' && dockerSubView === 'db',
-                onClick: () => {
-                  setActiveTab('docker');
-                  setDockerSubView('db');
-                },
-              },
+              ...(!isFrontendDev
+                ? [
+                    {
+                      label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
+                      icon: Cpu,
+                      active: activeTab === 'docker' && dockerSubView === 'observability',
+                      onClick: () => {
+                        setActiveTab('docker');
+                        setDockerSubView('observability');
+                      },
+                    },
+                    {
+                      label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
+                      icon: Database,
+                      active: activeTab === 'docker' && dockerSubView === 'db',
+                      onClick: () => {
+                        setActiveTab('docker');
+                        setDockerSubView('db');
+                      },
+                    },
+                  ]
+                : []),
               ...(isSecOpsLead
                 ? [
                     {
@@ -615,12 +1024,24 @@ export default function App() {
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
                 {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
               </div>
-              <div className="text-[11px] font-mono text-cyan-600 dark:text-cyan-400 truncate">
+              <div
+                className={`text-[11px] font-mono truncate ${
+                  isFrontendDev
+                    ? 'text-violet-600 dark:text-violet-400'
+                    : 'text-cyan-600 dark:text-cyan-400'
+                }`}
+              >
                 {isSecOpsLead ? (
                   isAr ? (
                     <TechText text="مسؤول SecOps" />
                   ) : (
                     'Responsable SecOps'
+                  )
+                ) : isFrontendDev ? (
+                  isAr ? (
+                    <TechText text="مطور Frontend" />
+                  ) : (
+                    'Développeur Frontend'
                   )
                 ) : isAr ? (
                   <TechText text="مطور Backend" />
@@ -631,7 +1052,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={() => setDarkMode((d) => !d)}
+              onClick={toggleDarkMode}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
@@ -644,6 +1065,26 @@ export default function App() {
             </span>
             <LanguageToggle variant="adaptive" />
           </div>
+          {onlineOperators.length > 0 && (
+            <div
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-[11px] text-slate-600 dark:text-slate-300"
+              title={onlineOperators
+                .map((u) => `${u.displayName} (${u.role})`)
+                .join(' · ')}
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="tabular-nums font-medium truncate">
+                  {isAr
+                    ? `${onlineOperators.length} متصل الآن`
+                    : `${onlineOperators.length} en ligne${realtimeConnected ? '' : ' (sync)'}`}
+                </span>
+              </span>
+              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[100px]">
+                {onlineOperators.slice(0, 2).map((u) => u.username).join(', ')}
+              </span>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -787,17 +1228,19 @@ export default function App() {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileDrawerOpen(false);
-                      setAddModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    {isAr ? 'إضافة' : 'Ajouter'}
-                  </button>
+                  {!isFrontendDev && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileDrawerOpen(false);
+                        setAddModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {isAr ? 'إضافة' : 'Ajouter'}
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-1">
                   {repos.map((item) => {
@@ -830,21 +1273,23 @@ export default function App() {
                             </TechTerm>
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMobileDrawerOpen(false);
-                            setDeleteTarget({
-                              mode: 'repo',
-                              repo: item,
-                              linkedDeployments: linkedDeps,
-                            });
-                          }}
-                          aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                          className="me-1.5 inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {!isFrontendDev && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileDrawerOpen(false);
+                              setDeleteTarget({
+                                mode: 'repo',
+                                repo: item,
+                                linkedDeployments: linkedDeps,
+                              });
+                            }}
+                            aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                            className="me-1.5 inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -857,30 +1302,54 @@ export default function App() {
                   {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
                 </div>
                 {[
+                  ...(isSecOpsLead
+                    ? [
+                        {
+                          label: isAr
+                            ? githubStatus?.defaultOrg
+                              ? `منظمة GitHub (@${githubStatus.defaultOrg})`
+                              : 'ربط منظمة GitHub'
+                            : githubStatus?.defaultOrg
+                            ? `Org GitHub (@${githubStatus.defaultOrg})`
+                            : 'Lier Org GitHub',
+                          icon: Building2,
+                          action: () => setOrgWizardOpen(true),
+                        },
+                      ]
+                    : []),
                   {
-                    label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
-                    icon: Rocket,
-                    action: () => {
-                      setActiveTab('deploy');
-                      setDeploySubView('catalog');
-                    },
+                    label: isAr ? 'مركز API والواجهة' : 'Frontend Hub & API',
+                    icon: LayoutTemplate,
+                    action: () => setActiveTab('frontend-hub'),
                   },
-                  {
-                    label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
-                    icon: GitPullRequest,
-                    action: () => {
-                      setActiveTab('deploy');
-                      setDeploySubView('cicd');
-                    },
-                  },
-                  {
-                    label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
-                    icon: Lock,
-                    action: () => {
-                      setActiveTab('deploy');
-                      setDeploySubView('vault');
-                    },
-                  },
+                  ...(!isFrontendDev
+                    ? [
+                        {
+                          label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
+                          icon: Rocket,
+                          action: () => {
+                            setActiveTab('deploy');
+                            setDeploySubView('catalog');
+                          },
+                        },
+                        {
+                          label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
+                          icon: GitPullRequest,
+                          action: () => {
+                            setActiveTab('deploy');
+                            setDeploySubView('cicd');
+                          },
+                        },
+                        {
+                          label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
+                          icon: Lock,
+                          action: () => {
+                            setActiveTab('deploy');
+                            setDeploySubView('vault');
+                          },
+                        },
+                      ]
+                    : []),
                   ...(isSecOpsLead
                     ? [
                         {
@@ -893,22 +1362,26 @@ export default function App() {
                         },
                       ]
                     : []),
-                  {
-                    label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
-                    icon: Cpu,
-                    action: () => {
-                      setActiveTab('docker');
-                      setDockerSubView('observability');
-                    },
-                  },
-                  {
-                    label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
-                    icon: Database,
-                    action: () => {
-                      setActiveTab('docker');
-                      setDockerSubView('db');
-                    },
-                  },
+                  ...(!isFrontendDev
+                    ? [
+                        {
+                          label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
+                          icon: Cpu,
+                          action: () => {
+                            setActiveTab('docker');
+                            setDockerSubView('observability');
+                          },
+                        },
+                        {
+                          label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
+                          icon: Database,
+                          action: () => {
+                            setActiveTab('docker');
+                            setDockerSubView('db');
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     label: isAr ? 'العرض التقديمي للمنصة' : 'Présentation Plateforme',
                     icon: Presentation,
@@ -944,12 +1417,24 @@ export default function App() {
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
                     {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
                   </div>
-                  <div className="text-[11px] font-mono text-cyan-600 dark:text-cyan-400 truncate">
+                  <div
+                    className={`text-[11px] font-mono truncate ${
+                      isFrontendDev
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-cyan-600 dark:text-cyan-400'
+                    }`}
+                  >
                     {isSecOpsLead ? (
                       isAr ? (
                         <TechText text="مسؤول SecOps" />
                       ) : (
                         'Responsable SecOps'
+                      )
+                    ) : isFrontendDev ? (
+                      isAr ? (
+                        <TechText text="مطور Frontend" />
+                      ) : (
+                        'Développeur Frontend'
                       )
                     ) : isAr ? (
                       <TechText text="مطور Backend" />
@@ -960,7 +1445,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDarkMode((d) => !d)}
+                  onClick={toggleDarkMode}
                   className="inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
@@ -1095,15 +1580,31 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Quick Language / Theme Toggle + Primary CTA */}
+            {/* Zone 3: Quick Search (Ctrl+K) / Language / Theme Toggle + Primary CTA */}
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                aria-label={isAr ? 'بحث سريع' : 'Recherche rapide (Ctrl+K)'}
+                title={isAr ? 'بحث سريع (Ctrl+K)' : 'Ouvrir la palette de commandes (Ctrl+K)'}
+                className="inline-flex items-center gap-2 px-2.5 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:border-cyan-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="hidden xl:inline text-slate-500 dark:text-slate-400">
+                  {isAr ? 'بحث...' : 'Actions...'}
+                </span>
+                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400">
+                  Ctrl K
+                </kbd>
+              </button>
+
               <div className="lg:hidden">
                 <LanguageToggle variant="adaptive" />
               </div>
 
               <button
                 type="button"
-                onClick={() => setDarkMode((d) => !d)}
+                onClick={toggleDarkMode}
                 aria-label={
                   darkMode
                     ? isAr
@@ -1118,58 +1619,72 @@ export default function App() {
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
               </button>
 
-              <button
-                type="button"
-                disabled={!activeRepo || busyAction !== null}
-                onClick={() =>
-                  activeRepo &&
-                  runAction('sync', async () => {
-                    const res = await api.sync(activeRepo.repo.id);
-                    return res.message;
-                  })
-                }
-                className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ArrowLeftRight
-                  className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
-                />
-                <span className="hidden xs:inline sm:inline">
-                  {busyAction === 'sync'
-                    ? isAr
-                      ? 'جاري المزامنة...'
-                      : 'Sync...'
-                    : isAr
-                    ? 'مزامنة'
-                    : 'Synchroniser'}
-                </span>
-              </button>
+              {!isFrontendDev && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('deploy');
+                    setDeploySubView('catalog');
+                  }}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                  <span>{isAr ? 'مشروع جديد' : 'Nouveau projet'}</span>
+                </button>
+              )}
+
+              {activeRepo && !isFrontendDev ? (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    runAction('sync', async () => {
+                      const res = await api.sync(activeRepo.repo.id);
+                      return res.message;
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeftRight
+                    className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
+                  />
+                  <span className="hidden xs:inline sm:inline">
+                    {busyAction === 'sync'
+                      ? isAr
+                        ? 'جاري المزامنة...'
+                        : 'Sync...'
+                      : isAr
+                      ? 'مزامنة'
+                      : 'Synchroniser'}
+                  </span>
+                </button>
+              ) : isFrontendDev ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('frontend-hub')}
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-violet-600 hover:bg-violet-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'مركز API' : 'API & Front'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('deploy');
+                    setDeploySubView('catalog');
+                  }}
+                  className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:hidden"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'جديد' : 'Projet'}</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
 
-        {/* Toast Banner */}
-        {toast && (
-          <div className="px-3 sm:px-6 pt-3 sm:pt-4 max-w-[1200px] w-full mx-auto">
-            <div
-              className={`rounded-lg border px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-3 ${
-                toast.isError
-                  ? 'border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-200'
-                  : 'border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
-              }`}
-            >
-              <span>
-                <TechText text={toast.message} />
-              </span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="text-xs underline shrink-0 cursor-pointer"
-              >
-                {isAr ? 'إغلاق' : 'Fermer'}
-              </button>
-            </div>
-          </div>
-        )}
+
 
         {/* Main Workspace Container */}
         <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
@@ -1227,7 +1742,17 @@ export default function App() {
                 <SlaReportsView onNotify={notify} />
               )}
             </div>
-          ) : activeTab === 'deploy' ? (
+          ) : activeTab === 'frontend-hub' ? (
+            <FrontendSyncHubView
+              repos={repos}
+              activeRepoId={selectedId}
+              userRole={userRole}
+              currentUsername={sessionState.username}
+              realtimeTick={hubRealtimeTick}
+              onSelectRepo={setSelectedId}
+              onNotify={notify}
+            />
+          ) : activeTab === 'deploy' && !isFrontendDev ? (
             <DeployStudioView
               userRole={userRole}
               repos={repos}
@@ -1244,10 +1769,16 @@ export default function App() {
               }}
               onRefreshRepos={refreshAll}
               onNotify={notify}
+              defaultGithubOrg={githubStatus?.defaultOrg}
+              onOpenOrgWizard={isSecOpsLead ? () => setOrgWizardOpen(true) : undefined}
             />
           ) : activeTab === 'team' && isSecOpsLead ? (
-            <TeamManagementView currentUsername={sessionState.username} onNotify={notify} />
-          ) : activeTab === 'docker' ? (
+            <TeamManagementView
+              currentUsername={sessionState.username}
+              realtimeTick={teamRealtimeTick}
+              onNotify={notify}
+            />
+          ) : activeTab === 'docker' && !isFrontendDev ? (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
                 <button
@@ -1343,40 +1874,130 @@ export default function App() {
               userRole={userRole}
               currentUsername={sessionState.username}
               initialContextTab={feedbackContextTab}
+              realtimeTick={feedbackRealtimeTick}
               onNotify={notify}
             />
           ) : !activeRepo ? (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-12 text-center space-y-4">
-              <FolderGit2 className="w-10 h-10 text-cyan-600 dark:text-cyan-400 mx-auto" />
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                {isAr
-                  ? 'لا يوجد أي مستودع متصل على هذا الخادم'
-                  : 'Aucun dépôt connecté sur ce serveur'}
-              </h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                {isAr ? (
-                  <TechText text="اربط مستودع GitHub قائماً، أو أنشئ مساحة Sandbox، أو انشر قالباً جاهزاً بنقرة واحدة 1-Clic." />
-                ) : (
-                  'Connectez un dépôt GitHub existant, créez un espace Sandbox ou déployez un modèle depuis le catalogue 1-Clic.'
-                )}
-              </p>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-8 sm:p-10 space-y-6">
+              <div className="text-center space-y-2 max-w-xl mx-auto">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/25 mx-auto">
+                  <Rocket className="w-6 h-6 text-cyan-600 dark:text-cyan-400" />
+                </div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+                  {isAr
+                    ? 'مرحباً بك في منصة الخلية التقنية للرقمنة'
+                    : 'Bienvenue sur la plateforme — Cellule Technique de Numérisation'}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                  {isSecOpsLead
+                    ? isAr
+                      ? 'ابدأ بربط منظمة GitHub ثم أنشئ مشاريعك مع الحماية الكاملة والمراقبة من لوحة واحدة.'
+                      : 'Reliez votre organisation GitHub, puis créez, sécurisez et supervisez vos projets depuis un espace unique.'
+                    : isAr
+                    ? 'أنشئ مشروعك الأول وانشره مباشرة في منظمة الفريق دون أي إعدادات تقنية.'
+                    : 'Créez votre premier projet et publiez-le directement dans l’organisation de l’équipe, sans aucune configuration technique.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto">
+                {(isSecOpsLead
+                  ? [
+                      {
+                        step: '1',
+                        title: isAr ? 'ربط منظمة GitHub' : 'Lier l’organisation GitHub',
+                        desc: isAr
+                          ? 'اربط المنظمة الافتراضية مرة واحدة عبر المعالج السريع.'
+                          : 'Configurez l’organisation une seule fois via l’assistant rapide.',
+                      },
+                      {
+                        step: '2',
+                        title: isAr ? 'إنشاء ونشر مشروع' : 'Créer & déployer un projet',
+                        desc: isAr
+                          ? 'اختر القالب المناسب وانشره تلقائياً.'
+                          : 'Choisissez une stack prête à l’emploi et publiez en 1 clic.',
+                      },
+                      {
+                        step: '3',
+                        title: isAr ? 'المراقبة والأمان' : 'Superviser & sécuriser',
+                        desc: isAr
+                          ? 'تابع الحالة وملفات Docker والنسخ الاحتياطي.'
+                          : 'Suivez la disponibilité, Docker, SSL et les sauvegardes.',
+                      },
+                    ]
+                  : [
+                      {
+                        step: '1',
+                        title: isAr ? 'اختيار التقنية' : 'Choisir une stack',
+                        desc: isAr
+                          ? 'NestJS أو FastAPI أو Laravel أو Spring Boot جاهزة.'
+                          : 'NestJS, FastAPI, Laravel ou Spring Boot prêtes à coder.',
+                      },
+                      {
+                        step: '2',
+                        title: isAr ? 'تسمية المشروع' : 'Nommer le projet',
+                        desc: isAr
+                          ? 'حدد الاسم والخصوصية فقط.'
+                          : 'Indiquez simplement le nom et la visibilité (Privé / Public).',
+                      },
+                      {
+                        step: '3',
+                        title: isAr ? 'النشر المباشر' : 'Publier en 1 clic',
+                        desc: isAr
+                          ? 'يتم إنشاء المستودع في المنظمة تلقائياً.'
+                          : 'Le dépôt est créé dans l’organisation automatiquement.',
+                      },
+                    ]
+                ).map((item) => (
+                  <div
+                    key={item.step}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800/90 bg-slate-50/70 dark:bg-[#06090F]"
+                  >
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-cyan-600 text-white text-[11px] font-bold mb-2">
+                      {item.step}
+                    </span>
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {item.title}
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
               <div className="flex flex-wrap items-center justify-center gap-3">
+                {isSecOpsLead && !githubStatus?.defaultOrg && (
+                  <button
+                    type="button"
+                    onClick={() => setOrgWizardOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg border border-cyan-500/40 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-950/50 cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    {isAr ? 'ربط منظمة GitHub' : 'Lier l’organisation GitHub'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setActiveTab('deploy');
                     setDeploySubView('catalog');
                   }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
                 >
-                  {isAr ? 'النشر من الكتالوج' : 'Déployer depuis le catalogue'}
+                  <Rocket className="w-3.5 h-3.5" />
+                  {isAr ? 'إنشاء ونشر مشروع' : 'Créer & publier un projet'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(true)}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  {isAr ? <TechText text="ربط مستودع Git" /> : 'Connecter un dépôt Git'}
+                  <Plus className="w-3.5 h-3.5" />
+                  {isAr
+                    ? 'إضافة مشروع'
+                    : isSecOpsLead
+                    ? 'Connecter un dépôt Git'
+                    : 'Ajouter un projet'}
                 </button>
               </div>
             </div>
@@ -1385,18 +2006,20 @@ export default function App() {
               {activeTab === 'sync' && (
                 <div className="space-y-6">
                   <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setSyncSubView('operations')}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        syncSubView === 'operations'
-                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      {isAr ? 'المزامنة ثنائية الاتجاه' : 'Opérations Bidirectionnelles'}
-                    </button>
+                    {!isFrontendDev && (
+                      <button
+                        type="button"
+                        onClick={() => setSyncSubView('operations')}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          syncSubView === 'operations'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                        {isAr ? 'المزامنة ثنائية الاتجاه' : 'Opérations Bidirectionnelles'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSyncSubView('files')}
@@ -1423,9 +2046,10 @@ export default function App() {
                     </button>
                   </div>
 
-                  {syncSubView === 'operations' ? (
+                  {syncSubView === 'operations' && !isFrontendDev ? (
                     <SyncOverview
                       detail={activeRepo}
+                      userRole={userRole}
                       busyAction={busyAction}
                       onFetch={() =>
                         runAction('fetch', async () => {
@@ -1489,7 +2113,7 @@ export default function App() {
                         })
                       }
                     />
-                  ) : syncSubView === 'files' ? (
+                  ) : syncSubView === 'files' || isFrontendDev ? (
                     <FilesAndDiffView
                       detail={activeRepo}
                       onRefreshStatus={refreshAll}
@@ -1567,6 +2191,14 @@ export default function App() {
         open={addModalOpen}
         userRole={sessionState.role}
         onClose={() => setAddModalOpen(false)}
+        onOpenOrgWizard={
+          isSecOpsLead
+            ? () => {
+                setAddModalOpen(false);
+                setOrgWizardOpen(true);
+              }
+            : undefined
+        }
         onSubmit={async (payload) => {
           const { repo } = await api.addRepo(payload);
           await refreshAll();
@@ -1575,6 +2207,20 @@ export default function App() {
             `Dépôt ${repo.repo.name} prêt dans ${repo.repo.workspacePath || `.git-sync-workspaces/${repo.repo.workspaceFolder}`}.`
           );
         }}
+      />
+
+      <GithubOrgWizardModal
+        open={orgWizardOpen}
+        userRole={sessionState.role}
+        initialStatus={githubStatus}
+        onClose={() => setOrgWizardOpen(false)}
+        onLinked={refreshAll}
+        onRepoCreated={async (repoId) => {
+          await refreshAll();
+          setSelectedId(repoId);
+          setActiveTab('sync');
+        }}
+        onNotify={notify}
       />
 
       {activeRepo && (
@@ -1608,6 +2254,18 @@ export default function App() {
           await refreshAll();
         }}
         onNotify={notify}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        items={commandPaletteItems}
+        onClose={() => setCommandPaletteOpen(false)}
+      />
+
+      <ToastCenter
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onClearAll={clearToasts}
       />
     </div>
   );

@@ -79,6 +79,8 @@ interface DeployStudioViewProps {
   onNavigate?: (target: GuideNavigateTarget) => void;
   onRefreshRepos: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
+  defaultGithubOrg?: string | null;
+  onOpenOrgWizard?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -97,6 +99,8 @@ export function DeployStudioView({
   onNavigate,
   onRefreshRepos,
   onNotify,
+  defaultGithubOrg,
+  onOpenOrgWizard,
 }: DeployStudioViewProps) {
   const isSecOpsLead = userRole === 'secops-lead';
   const [templates, setTemplates] = useState<DeployTemplateInfo[]>([]);
@@ -241,6 +245,13 @@ export function DeployStudioView({
       setHardeningItems(hardRes.items);
       setNodes(nodeRes.nodes);
       setGithubStatus(ghRes);
+      if (ghRes?.defaultOrg) {
+        setGithubOrg((prev) => (prev.trim() ? prev : ghRes.defaultOrg || ''));
+        setLinkOrg((prev) => (prev.trim() ? prev : ghRes.defaultOrg || ''));
+      }
+      if (!isSecOpsLead && ghRes?.envTokenConfigured) {
+        setCreateGithubRepo(true);
+      }
       if (nodeRes.nodes.length > 0) {
         setDepNodeId((prev) =>
           nodeRes.nodes.some((n) => n.id === prev) ? prev : nodeRes.nodes[0].id
@@ -271,6 +282,13 @@ export function DeployStudioView({
   useEffect(() => {
     void loadCoreData();
   }, [loadCoreData]);
+
+  useEffect(() => {
+    if (!defaultGithubOrg) return;
+    setGithubOrg((prev) => (prev.trim() ? prev : defaultGithubOrg));
+    setLinkOrg((prev) => (prev.trim() ? prev : defaultGithubOrg));
+    setGithubStatus((prev) => (prev ? { ...prev, defaultOrg: defaultGithubOrg } : prev));
+  }, [defaultGithubOrg]);
 
   useEffect(() => {
     if (!isSecOpsLead && subView === 'nodes') {
@@ -995,11 +1013,22 @@ export function DeployStudioView({
       <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 mb-1">
+              <span>Cellule Technique de Numérisation · Wilaya d&apos;Alger</span>
+              <span>·</span>
+              <span>{isSecOpsLead ? 'SecOps Lead' : 'Espace Développeur'}</span>
+            </div>
             <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
-              Orchestrateur Multi-Plateforme &amp; Production Backend
+              {isSecOpsLead
+                ? 'Orchestrateur Multi-Plateforme & Production Backend'
+                : 'Créer & Publier un Projet Backend'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Déploiement multi-stacks avec allocation de port sans conflit, bascule Zero-Downtime Blue/Green et coffre chiffré .env.
+              {isSecOpsLead
+                ? 'Déploiement multi-stacks avec allocation de port sans conflit, bascule Zero-Downtime Blue/Green et coffre chiffré .env.'
+                : githubStatus?.defaultOrg
+                ? `Choisissez une stack, nommez votre service et publiez directement dans l’organisation ${githubStatus.defaultOrg} sans configuration GitHub.`
+                : 'Choisissez une stack, nommez votre service et déployez directement — les accès GitHub et la sécurité sont gérés par l’équipe SecOps.'}
             </p>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 text-left sm:text-right font-mono tabular-nums w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200 dark:border-slate-800/80">
@@ -1200,51 +1229,66 @@ export function DeployStudioView({
               </div>
             ) : (
               <div className="space-y-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F]">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                    {githubStatus?.envTokenConfigured ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                        <span>
-                          Jeton serveur actif
-                          {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
-                        </span>
-                      </>
-                    ) : (
-                      <span>Aucun jeton GITHUB_TOKEN serveur (dépôt public sans PAT ou saisir un PAT ci-dessous)</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {githubStatus?.envTokenConfigured && (
+                {isSecOpsLead ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      {githubStatus?.envTokenConfigured ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span>
+                            Jeton serveur actif
+                            {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
+                          </span>
+                        </>
+                      ) : (
+                        <span>Aucun jeton GITHUB_TOKEN serveur (dépôt public sans PAT ou saisir un PAT ci-dessous)</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {githubStatus?.envTokenConfigured && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseCustomImportPat((v) => !v);
+                            setGithubToken('');
+                            setGhVerifyResult(null);
+                          }}
+                          className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                        >
+                          {useCustomImportPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          setUseCustomImportPat((v) => !v);
-                          setGithubToken('');
-                          setGhVerifyResult(null);
-                        }}
-                        className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                        disabled={verifyingGh}
+                        onClick={() =>
+                          void handleVerifyGithub(
+                            useCustomImportPat || !githubStatus?.envTokenConfigured ? githubToken : undefined,
+                            undefined,
+                            useCustomImportPat || !githubStatus?.envTokenConfigured
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        {useCustomImportPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                        <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
+                        <span>{verifyingGh ? 'Test...' : 'Tester GitHub'}</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={verifyingGh}
-                      onClick={() =>
-                        void handleVerifyGithub(
-                          useCustomImportPat || !githubStatus?.envTokenConfigured ? githubToken : undefined,
-                          undefined,
-                          useCustomImportPat || !githubStatus?.envTokenConfigured
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
-                      <span>{verifyingGh ? 'Test...' : 'Tester GitHub'}</span>
-                    </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <CheckCircle2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        githubStatus?.envTokenConfigured ? 'text-emerald-500' : 'text-amber-500'
+                      }`}
+                    />
+                    <span>
+                      {githubStatus?.envTokenConfigured
+                        ? 'Accès GitHub configuré par l’équipe SecOps — indiquez simplement le dépôt à importer.'
+                        : 'Importation des dépôts publics active. Pour un dépôt privé, sollicitez le Responsable SecOps.'}
+                    </span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div className="md:col-span-2">
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -1255,7 +1299,11 @@ export function DeployStudioView({
                       name="gh_import_url"
                       autoComplete="off"
                       required={sourceMode === 'github'}
-                      placeholder="https://github.com/ademoo077/mon-projet ou ademoo077/mon-projet"
+                      placeholder={
+                        githubStatus?.defaultOrg
+                          ? `${githubStatus.defaultOrg}/mon-projet`
+                          : 'https://github.com/organisation/mon-projet'
+                      }
                       value={githubUrl}
                       onChange={(e) => setGithubUrl(e.target.value)}
                       className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
@@ -1263,7 +1311,7 @@ export function DeployStudioView({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Branche {(useCustomImportPat || !githubStatus?.envTokenConfigured) ? '& Jeton PAT' : ''}
+                      Branche {isSecOpsLead && (useCustomImportPat || !githubStatus?.envTokenConfigured) ? '& Jeton PAT' : ''}
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -1274,10 +1322,10 @@ export function DeployStudioView({
                         onChange={(e) => setGithubBranch(e.target.value)}
                         placeholder="main"
                         className={`${
-                          useCustomImportPat || !githubStatus?.envTokenConfigured ? 'w-24' : 'w-full'
+                          isSecOpsLead && (useCustomImportPat || !githubStatus?.envTokenConfigured) ? 'w-24' : 'w-full'
                         } px-2.5 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono`}
                       />
-                      {(useCustomImportPat || !githubStatus?.envTokenConfigured) && (
+                      {isSecOpsLead && (useCustomImportPat || !githubStatus?.envTokenConfigured) && (
                         <input
                           type="password"
                           name="gh_import_pat"
@@ -1500,58 +1548,85 @@ export function DeployStudioView({
 
                   {createGithubRepo && (
                     <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
-                          {githubStatus?.envTokenConfigured ? (
-                            <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                Jeton serveur GITHUB_TOKEN actif
-                                {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
+                      {isSecOpsLead ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+                            {githubStatus?.envTokenConfigured ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  Jeton serveur GITHUB_TOKEN actif
+                                  {githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="text-amber-700 dark:text-amber-300">
-                              Aucun GITHUB_TOKEN serveur — saisissez un PAT avec scope repo
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {githubStatus?.envTokenConfigured && (
+                            ) : (
+                              <span className="text-amber-700 dark:text-amber-300">
+                                Aucun GITHUB_TOKEN serveur — saisissez un PAT avec scope repo
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {githubStatus?.envTokenConfigured && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUseCustomAutoPat((v) => !v);
+                                  setAutoGithubPat('');
+                                  setGhVerifyResult(null);
+                                }}
+                                className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                              >
+                                {useCustomAutoPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setUseCustomAutoPat((v) => !v);
-                                setAutoGithubPat('');
-                                setGhVerifyResult(null);
-                              }}
-                              className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                              disabled={verifyingGh}
+                              onClick={() =>
+                                void handleVerifyGithub(
+                                  useCustomAutoPat || !githubStatus?.envTokenConfigured ? autoGithubPat : undefined,
+                                  githubOrg,
+                                  useCustomAutoPat || !githubStatus?.envTokenConfigured
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              {useCustomAutoPat ? 'Utiliser jeton serveur' : 'Utiliser un autre PAT'}
+                              <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
+                              <span>{verifyingGh ? 'Vérification...' : 'Tester connexion GitHub'}</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={verifyingGh}
-                            onClick={() =>
-                              void handleVerifyGithub(
-                                useCustomAutoPat || !githubStatus?.envTokenConfigured ? autoGithubPat : undefined,
-                                githubOrg,
-                                useCustomAutoPat || !githubStatus?.envTokenConfigured
-                              )
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
-                            <span>{verifyingGh ? 'Vérification...' : 'Tester connexion GitHub'}</span>
-                          </button>
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                          <CheckCircle2
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              githubStatus?.envTokenConfigured ? 'text-emerald-500' : 'text-amber-500'
+                            }`}
+                          />
+                          <span>
+                            {githubStatus?.envTokenConfigured ? (
+                              <>
+                                Publication automatique activée
+                                {githubStatus.defaultOrg ? (
+                                  <>
+                                    {' '}vers <strong>{githubStatus.defaultOrg}</strong>
+                                  </>
+                                ) : (
+                                  ' sur GitHub'
+                                )}
+                                .
+                              </>
+                            ) : (
+                              'La publication automatique sera disponible dès que le Responsable SecOps aura relié l’organisation.'
+                            )}
+                          </span>
+                        </div>
+                      )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isSecOpsLead ? 'lg:grid-cols-3' : ''} gap-3`}>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            Nom du dépôt GitHub
+                            {isSecOpsLead ? 'Nom du dépôt GitHub' : 'Nom du projet sur GitHub'}
                           </label>
                           <input
                             type="text"
@@ -1565,7 +1640,7 @@ export function DeployStudioView({
                             className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
                           />
                           <div className="mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                            github.com/{githubOrg.trim().replace(/^@/, '') || githubStatus?.githubUsername || 'compte'}/
+                            github.com/{githubOrg.trim().replace(/^@/, '') || githubStatus?.defaultOrg || githubStatus?.githubUsername || 'organisation'}/
                             {(githubRepoName.trim() || suggestedSlug || 'nouveau-projet')
                               .toLowerCase()
                               .replace(/[^a-z0-9._-]+/g, '-')
@@ -1573,55 +1648,70 @@ export function DeployStudioView({
                           </div>
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            Propriétaire / Organisation (optionnel)
-                          </label>
-                          <input
-                            type="text"
-                            name="secops_gh_org_target"
-                            autoComplete="off"
-                            data-lpignore="true"
-                            data-1p-ignore="true"
-                            value={githubOrg}
-                            onChange={(e) => setGithubOrg(e.target.value)}
-                            placeholder={
-                              githubStatus?.githubUsername
-                                ? `Vide = compte personnel (@${githubStatus.githubUsername})`
-                                : 'Vide = compte personnel'
-                            }
-                            className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
-                          />
-                          {githubStatus?.orgs && githubStatus.orgs.length > 0 && (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => setGithubOrg('')}
-                                className={`px-2 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
-                                  !githubOrg.trim()
-                                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
-                                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                @{githubStatus.githubUsername || 'perso'}
-                              </button>
-                              {githubStatus.orgs.map((o) => (
+                        {isSecOpsLead && (
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                Propriétaire / Organisation (optionnel)
+                              </label>
+                              {onOpenOrgWizard && (
                                 <button
-                                  key={o}
                                   type="button"
-                                  onClick={() => setGithubOrg(o)}
+                                  onClick={onOpenOrgWizard}
+                                  className="text-[10px] font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                                >
+                                  Assistant Org
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="text"
+                              name="secops_gh_org_target"
+                              autoComplete="off"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
+                              value={githubOrg}
+                              onChange={(e) => setGithubOrg(e.target.value)}
+                              placeholder={
+                                githubStatus?.defaultOrg
+                                  ? `Défaut : ${githubStatus.defaultOrg}`
+                                  : githubStatus?.githubUsername
+                                    ? `Vide = compte personnel (@${githubStatus.githubUsername})`
+                                    : 'Vide = compte personnel'
+                              }
+                              className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"
+                            />
+                            {githubStatus?.orgs && githubStatus.orgs.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setGithubOrg('')}
                                   className={`px-2 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
-                                    githubOrg.trim().toLowerCase() === o.toLowerCase()
+                                    !githubOrg.trim()
                                       ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
                                       : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                                   }`}
                                 >
-                                  {o}
+                                  @{githubStatus.githubUsername || 'perso'}
                                 </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
+                                {githubStatus.orgs.map((o) => (
+                                  <button
+                                    key={o}
+                                    type="button"
+                                    onClick={() => setGithubOrg(o)}
+                                    className={`px-2 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
+                                      githubOrg.trim().toLowerCase() === o.toLowerCase()
+                                        ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {o}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -1642,7 +1732,7 @@ export function DeployStudioView({
                         </div>
                       </div>
 
-                      {(!githubStatus?.envTokenConfigured || useCustomAutoPat) && (
+                      {isSecOpsLead && (!githubStatus?.envTokenConfigured || useCustomAutoPat) && (
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                             Jeton GitHub (PAT avec scope <code>repo</code>)
@@ -2182,8 +2272,12 @@ export function DeployStudioView({
                       {isLinkingThis && (
                         <div className="p-3 rounded-lg border border-cyan-500/30 bg-white dark:bg-[#0C121D] space-y-2.5">
                           <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            <span>Créer le dépôt GitHub et pousser {dep.name}</span>
-                            {githubStatus?.envTokenConfigured && (
+                            <span>
+                              {isSecOpsLead
+                                ? `Créer le dépôt GitHub et pousser ${dep.name}`
+                                : `Publier ${dep.name} sur GitHub${githubStatus?.defaultOrg ? ` (${githubStatus.defaultOrg})` : ''}`}
+                            </span>
+                            {isSecOpsLead && githubStatus?.envTokenConfigured && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2196,7 +2290,7 @@ export function DeployStudioView({
                               </button>
                             )}
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className={`grid grid-cols-1 ${isSecOpsLead ? 'sm:grid-cols-2' : ''} gap-2`}>
                             <input
                               type="text"
                               name="gh_link_repo_slug"
@@ -2206,20 +2300,24 @@ export function DeployStudioView({
                               placeholder="nom-du-depot"
                               className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
                             />
-                            <input
-                              type="text"
-                              name="gh_link_org"
-                              autoComplete="off"
-                              data-lpignore="true"
-                              value={linkOrg}
-                              onChange={(e) => setLinkOrg(e.target.value)}
-                              placeholder={
-                                githubStatus?.githubUsername
-                                  ? `Perso (@${githubStatus.githubUsername})`
-                                  : 'Org (optionnelle)'
-                              }
-                              className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
-                            />
+                            {isSecOpsLead && (
+                              <input
+                                type="text"
+                                name="gh_link_org"
+                                autoComplete="off"
+                                data-lpignore="true"
+                                value={linkOrg}
+                                onChange={(e) => setLinkOrg(e.target.value)}
+                                placeholder={
+                                  githubStatus?.defaultOrg
+                                    ? `Défaut : ${githubStatus.defaultOrg}`
+                                    : githubStatus?.githubUsername
+                                      ? `Perso (@${githubStatus.githubUsername})`
+                                      : 'Org (optionnelle)'
+                                }
+                                className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F]"
+                              />
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -2230,7 +2328,7 @@ export function DeployStudioView({
                               {linkPrivate ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                               {linkPrivate ? 'Privé' : 'Public'}
                             </button>
-                            {(!githubStatus?.envTokenConfigured || useCustomLinkPat) && (
+                            {isSecOpsLead && (!githubStatus?.envTokenConfigured || useCustomLinkPat) && (
                               <input
                                 type="password"
                                 name="gh_link_pat"
@@ -2249,7 +2347,7 @@ export function DeployStudioView({
                               onClick={() => handleLinkDepToGithub(dep)}
                               className="ml-auto px-3 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 cursor-pointer"
                             >
-                              {linkingBusy ? 'Publication...' : 'Créer & Push'}
+                              {linkingBusy ? 'Publication...' : isSecOpsLead ? 'Créer & Push' : 'Publier sur GitHub'}
                             </button>
                           </div>
                         </div>

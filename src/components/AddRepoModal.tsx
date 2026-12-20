@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   GitBranch,
   KeyRound,
@@ -17,6 +18,7 @@ interface AddRepoModalProps {
   open: boolean;
   userRole?: OperatorRole;
   onClose: () => void;
+  onOpenOrgWizard?: () => void;
   onSubmit: (payload: {
     mode: 'github' | 'github-create' | 'sandbox';
     name?: string;
@@ -37,7 +39,7 @@ const AUTH_MODE_LABELS: Record<string, string> = {
   none: 'Non configuré',
 };
 
-export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModalProps) {
+export function AddRepoModal({ open, userRole, onClose, onOpenOrgWizard, onSubmit }: AddRepoModalProps) {
   const [mode, setMode] = useState<'github' | 'github-create' | 'sandbox'>('github-create');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [githubRepoName, setGithubRepoName] = useState('');
@@ -61,6 +63,7 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
   const [privateKeyPem, setPrivateKeyPem] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [globalPatInput, setGlobalPatInput] = useState('');
+  const [defaultOrgInput, setDefaultOrgInput] = useState('');
   const [savingAuthConfig, setSavingAuthConfig] = useState(false);
   const [authConfigMsg, setAuthConfigMsg] = useState<string | null>(null);
 
@@ -70,6 +73,10 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
     try {
       const status = await api.getGithubStatus();
       setGithubStatus(status);
+      if (status.defaultOrg) {
+        setDefaultOrgInput(status.defaultOrg);
+        setOrg((prev) => (prev.trim() ? prev : status.defaultOrg || ''));
+      }
     } catch {
       setGithubStatus(null);
     }
@@ -180,6 +187,40 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
     }
   };
 
+  const handleSaveDefaultOrg = async () => {
+    if (!defaultOrgInput.trim()) return;
+    setAuthConfigMsg(null);
+    setError(null);
+    setSavingAuthConfig(true);
+    try {
+      const res = await api.saveDefaultGithubOrg(defaultOrgInput.trim());
+      if (res.verify) setVerifyResult(res.verify);
+      setOrg(res.defaultOrg);
+      setAuthConfigMsg(`Organisation par défaut liée : @${res.defaultOrg}`);
+      await refreshGithubStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Enregistrement organisation impossible');
+    } finally {
+      setSavingAuthConfig(false);
+    }
+  };
+
+  const handleDeleteDefaultOrg = async () => {
+    setAuthConfigMsg(null);
+    setError(null);
+    setSavingAuthConfig(true);
+    try {
+      await api.deleteDefaultGithubOrg();
+      setDefaultOrgInput('');
+      setAuthConfigMsg('Organisation par défaut retirée.');
+      await refreshGithubStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Suppression organisation impossible');
+    } finally {
+      setSavingAuthConfig(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -281,24 +322,34 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
 
           {mode !== 'sandbox' && (
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50 rounded-lg px-3 py-2">
-                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span>
-                      {githubStatus?.githubAppConfigured
-                        ? `GitHub App active${githubStatus.appSlug ? ` (${githubStatus.appSlug})` : ''}`
-                        : githubStatus?.envTokenConfigured
-                        ? `Authentification active${githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}`
-                        : 'Aucune authentification GitHub configurée'}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#0C121D] border border-emerald-300/70 dark:border-emerald-800 text-[10px] font-mono">
-                      {AUTH_MODE_LABELS[activeAuthMode] || activeAuthMode}
-                    </span>
+              {isSecOpsLead ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50 rounded-lg px-3 py-2">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {githubStatus?.githubAppConfigured
+                          ? `GitHub App active${githubStatus.appSlug ? ` (${githubStatus.appSlug})` : ''}`
+                          : githubStatus?.envTokenConfigured
+                          ? `Authentification active${githubStatus.githubUsername ? ` (@${githubStatus.githubUsername})` : ''}`
+                          : 'Aucune authentification GitHub configurée'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#0C121D] border border-emerald-300/70 dark:border-emerald-800 text-[10px] font-mono">
+                        {AUTH_MODE_LABELS[activeAuthMode] || activeAuthMode}
+                      </span>
+                    </div>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isSecOpsLead && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenOrgWizard && (
+                      <button
+                        type="button"
+                        onClick={onOpenOrgWizard}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer"
+                      >
+                        <Building2 className="w-3 h-3" />
+                        Assistant Org
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setShowAuthConfig((v) => !v)}
@@ -307,32 +358,64 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                       <KeyRound className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
                       {showAuthConfig ? 'Masquer App / PAT' : 'Configurer App / PAT'}
                     </button>
-                  )}
-                  {githubStatus?.envTokenConfigured && (
+                    {githubStatus?.envTokenConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseCustomPat((v) => !v);
+                          setToken('');
+                        }}
+                        className="text-[11px] font-semibold text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer"
+                      >
+                        {useCustomPat ? 'Utiliser config serveur' : 'Autre PAT'}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setUseCustomPat((v) => !v);
-                        setToken('');
-                      }}
-                      className="text-[11px] font-semibold text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer"
+                      disabled={verifying}
+                      onClick={handleVerifyGithub}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#0C121D] text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
-                      {useCustomPat ? 'Utiliser config serveur' : 'Autre PAT'}
+                      <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
+                      <span>{verifying ? 'Test...' : 'Tester'}</span>
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={verifying}
-                    onClick={handleVerifyGithub}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#0C121D] text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    <ShieldCheck className="w-3 h-3 text-cyan-600 dark:text-cyan-400" />
-                    <span>{verifying ? 'Test...' : 'Tester'}</span>
-                  </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div
+                  className={`flex items-center gap-2 text-xs rounded-lg px-3 py-2.5 border ${
+                    githubStatus?.envTokenConfigured
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200'
+                  }`}
+                >
+                  {githubStatus?.envTokenConfigured ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Publication directe prête
+                        {githubStatus.defaultOrg ? (
+                          <>
+                            {' '}vers l’organisation <strong>{githubStatus.defaultOrg}</strong>
+                          </>
+                        ) : (
+                          ' sur GitHub'
+                        )}{' '}
+                        — aucun réglage technique requis.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        La publication GitHub n’est pas encore activée par le Responsable SecOps. Vous pouvez créer un projet en mode <strong>Sandbox local</strong>.
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
 
-              {displayedCapabilities.length > 0 && (
+              {isSecOpsLead && displayedCapabilities.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
                   {displayedCapabilities.map((cap) => (
                     <span
@@ -352,7 +435,7 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                 </div>
               )}
 
-              {displayedMissing.length > 0 && (
+              {isSecOpsLead && displayedMissing.length > 0 && (
                 <div className="flex items-start gap-2 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-900/70 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
@@ -450,6 +533,39 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                       </button>
                     )}
                   </div>
+
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Organisation GitHub par défaut (tous les nouveaux projets)
+                    </div>
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <input
+                        type="text"
+                        value={defaultOrgInput}
+                        onChange={(e) => setDefaultOrgInput(e.target.value)}
+                        placeholder="ex: Cellule-dev-wa16"
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D]"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingAuthConfig || !defaultOrgInput.trim()}
+                        onClick={handleSaveDefaultOrg}
+                        className="px-3 py-1.5 text-[11px] font-semibold rounded bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        Lier l’organisation
+                      </button>
+                      {githubStatus?.defaultOrg && (
+                        <button
+                          type="button"
+                          disabled={savingAuthConfig}
+                          onClick={handleDeleteDefaultOrg}
+                          className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                        >
+                          Retirer
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   {authConfigMsg && (
                     <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
                       {authConfigMsg}
@@ -475,10 +591,10 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
 
           {mode === 'github-create' ? (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={`grid grid-cols-1 ${isSecOpsLead ? 'sm:grid-cols-2' : ''} gap-3`}>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Nom du nouveau dépôt GitHub *
+                    {isSecOpsLead ? 'Nom du nouveau dépôt GitHub *' : 'Nom du projet *'}
                   </label>
                   <input
                     type="text"
@@ -491,27 +607,45 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                     placeholder="api-portail-alger"
                     className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
                   />
+                  {!isSecOpsLead && githubStatus?.defaultOrg && (
+                    <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      Création dans : <strong className="text-cyan-600 dark:text-cyan-400">{githubStatus.defaultOrg}</strong>/
+                      {(githubRepoName.trim() || 'mon-projet')
+                        .toLowerCase()
+                        .replace(/[^a-z0-9._-]+/g, '-')
+                        .replace(/^-+|-+$/g, '')}
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Organisation GitHub (optionnel)
-                  </label>
-                  <input
-                    type="text"
-                    name="add_repo_gh_org"
-                    autoComplete="off"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
-                    value={org}
-                    onChange={(e) => setOrg(e.target.value)}
-                    placeholder={
-                      githubStatus?.githubUsername
-                        ? `Vide = compte perso (@${githubStatus.githubUsername})`
-                        : 'Vide = compte personnel'
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                  />
-                </div>
+                {isSecOpsLead && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Organisation GitHub (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      name="add_repo_gh_org"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value={org}
+                      onChange={(e) => setOrg(e.target.value)}
+                      placeholder={
+                        githubStatus?.defaultOrg
+                          ? `Défaut : ${githubStatus.defaultOrg}`
+                          : githubStatus?.githubUsername
+                            ? `Vide = compte perso (@${githubStatus.githubUsername})`
+                            : 'Vide = compte personnel'
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                    />
+                    {githubStatus?.defaultOrg && (
+                      <div className="mt-1 text-[10px] font-mono text-cyan-600 dark:text-cyan-400">
+                        Organisation par défaut liée : <strong>{githubStatus.defaultOrg}</strong>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -574,7 +708,7 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                 />
               </div>
 
-              {(!githubStatus?.envTokenConfigured || useCustomPat) && (
+              {isSecOpsLead && (!githubStatus?.envTokenConfigured || useCustomPat) && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                     Jeton GitHub (PAT avec scope <code>repo</code> — mémoire serveur uniquement)
@@ -643,7 +777,7 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
                 </div>
               </div>
 
-              {(!githubStatus?.envTokenConfigured || useCustomPat) && (
+              {isSecOpsLead && (!githubStatus?.envTokenConfigured || useCustomPat) && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                     Jeton GitHub (PAT — conservé uniquement en mémoire serveur)
@@ -678,12 +812,14 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
             </div>
           )}
 
-          <div className="px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#06090F] text-[11px] font-mono text-slate-600 dark:text-slate-400">
-            Emplacement serveur :{' '}
-            <span className="text-cyan-700 dark:text-cyan-400">
-              .git-sync-workspaces/{slugPreview}/
-            </span>
-          </div>
+          {isSecOpsLead && (
+            <div className="px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#06090F] text-[11px] font-mono text-slate-600 dark:text-slate-400">
+              Emplacement serveur :{' '}
+              <span className="text-cyan-700 dark:text-cyan-400">
+                .git-sync-workspaces/{slugPreview}/
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-lg px-3 py-2">
@@ -707,8 +843,12 @@ export function AddRepoModal({ open, userRole, onClose, onSubmit }: AddRepoModal
               {submitting
                 ? 'Initialisation...'
                 : mode === 'github-create'
-                ? 'Créer sur GitHub et connecter'
-                : 'Connecter le dépôt'}
+                ? isSecOpsLead
+                  ? 'Créer sur GitHub et connecter'
+                  : 'Créer & publier sur GitHub'
+                : isSecOpsLead
+                ? 'Connecter le dépôt'
+                : 'Ajouter le projet'}
             </button>
           </div>
         </form>

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { promisify } from 'node:util';
 import {
   addBackupTarget,
@@ -128,18 +129,14 @@ export interface RuntimeHardeningReportItem {
 }
 
 async function readDeployments(): Promise<PlatformDeploymentRecord[]> {
-  try {
-    const raw = await fs.readFile(getDeploymentsFile(), 'utf-8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = await safeReadJson<unknown>(getDeploymentsFile(), []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 async function writeDeployments(items: PlatformDeploymentRecord[]): Promise<void> {
-  await fs.mkdir(getInfraDir(), { recursive: true });
-  await fs.writeFile(getDeploymentsFile(), JSON.stringify(items, null, 2), 'utf-8');
+  await withFileLock(getDeploymentsFile(), async () => {
+    await atomicWriteJson(getDeploymentsFile(), items, { keepBackup: true });
+  });
 }
 
 export function listDeployTemplates(): DeployTemplateInfo[] {

@@ -48,6 +48,7 @@ export interface ResolvedGithubCredential {
   token: string;
   authMode: Exclude<GithubAuthMode, 'none'>;
   accountLogin: string | null;
+  accountType?: string | null;
   installationId?: string;
   appSlug?: string;
   permissions?: Record<string, string>;
@@ -486,6 +487,7 @@ export async function resolveGithubCredential(opts?: {
       token: inst.token,
       authMode: 'github-app',
       accountLogin: inst.accountLogin,
+      accountType: inst.accountType,
       installationId: appCfg.installationId,
       appSlug: inst.appSlug,
       permissions: inst.permissions,

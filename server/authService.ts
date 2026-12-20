@@ -1,8 +1,24 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  atomicWriteJson,
+  exclusiveCreateJson,
+  safeReadJson,
+  withFileLock,
+} from './storageEngine.ts';
 
-export type OperatorRole = 'secops-lead' | 'backend-dev';
+export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
+
+function isValidOperatorRole(role: unknown): role is OperatorRole {
+  return role === 'secops-lead' || role === 'backend-dev' || role === 'frontend-dev';
+}
+
+export function normalizeOperatorRole(role: unknown): OperatorRole {
+  if (role === 'secops-lead') return 'secops-lead';
+  if (role === 'frontend-dev') return 'frontend-dev';
+  return 'backend-dev';
+}
 
 function getWorkspacesRoot(): string {
   return process.env.SECOPS_WORKSPACES_ROOT
@@ -16,6 +32,10 @@ function getLegacyAuthFile(): string {
 
 function getUsersFile(): string {
   return path.join(getWorkspacesRoot(), 'users.json');
+}
+
+function getSecurityStateFile(): string {
+  return path.join(getWorkspacesRoot(), '_security', 'auth-security-state.json');
 }
 
 // Ephemeral CSPRNG fallback when SESSION_SECRET env var is not configured
@@ -69,13 +89,108 @@ export interface SessionPayload {
 }
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const revokedJtis = new Set<string>();
+const revokedJtis = new Map<string, number>(); // jti -> expiryMs
 const userTokenInvalidBefore = new Map<string, number>();
 
-// In-memory brute-force rate limiter keyed by client IP
+// Persistent brute-force rate limiter keyed by client IP
 const RATE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 8;
 const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
+interface PersistedSecurityState {
+  revokedJtis: Record<string, number>;
+  userTokenInvalidBefore: Record<string, number>;
+  failedAttempts: Record<string, { count: number; resetAt: number }>;
+  updatedAt: string;
+}
+
+let securityStateLoadedRoot: string | null = null;
+let securityStateLoadPromise: Promise<void> | null = null;
+let securityStatePersistQueue: Promise<void> = Promise.resolve();
+
+function pruneSecurityMaps(now = Date.now()): void {
+  for (const [jti, exp] of revokedJtis.entries()) {
+    if (exp <= now) revokedJtis.delete(jti);
+  }
+  const invalidCutoff = now - SESSION_TTL_MS * 2;
+  for (const [user, minIat] of userTokenInvalidBefore.entries()) {
+    if (minIat < invalidCutoff) userTokenInvalidBefore.delete(user);
+  }
+  for (const [key, entry] of failedAttempts.entries()) {
+    if (entry.resetAt <= now) failedAttempts.delete(key);
+  }
+}
+
+export async function initAuthSecurityState(forceReload = false): Promise<void> {
+  const root = getWorkspacesRoot();
+  if (!forceReload && securityStateLoadedRoot === root) return;
+  if (!forceReload && securityStateLoadPromise) return securityStateLoadPromise;
+
+  const task = (async () => {
+    const state = await safeReadJson<Partial<PersistedSecurityState>>(getSecurityStateFile(), {});
+    revokedJtis.clear();
+    userTokenInvalidBefore.clear();
+    failedAttempts.clear();
+
+    const now = Date.now();
+    if (state.revokedJtis && typeof state.revokedJtis === 'object') {
+      for (const [jti, exp] of Object.entries(state.revokedJtis)) {
+        if (typeof exp === 'number' && exp > now) {
+          revokedJtis.set(jti, exp);
+        }
+      }
+    }
+    if (state.userTokenInvalidBefore && typeof state.userTokenInvalidBefore === 'object') {
+      const cutoff = now - SESSION_TTL_MS * 2;
+      for (const [user, minIat] of Object.entries(state.userTokenInvalidBefore)) {
+        if (typeof minIat === 'number' && minIat >= cutoff) {
+          userTokenInvalidBefore.set(user, minIat);
+        }
+      }
+    }
+    if (state.failedAttempts && typeof state.failedAttempts === 'object') {
+      for (const [key, entry] of Object.entries(state.failedAttempts)) {
+        if (
+          entry &&
+          typeof entry.count === 'number' &&
+          typeof entry.resetAt === 'number' &&
+          entry.resetAt > now
+        ) {
+          failedAttempts.set(key, { count: entry.count, resetAt: entry.resetAt });
+        }
+      }
+    }
+    securityStateLoadedRoot = root;
+  })().finally(() => {
+    securityStateLoadPromise = null;
+  });
+
+  securityStateLoadPromise = task;
+  return task;
+}
+
+function schedulePersistSecurityState(): void {
+  const targetFile = getSecurityStateFile();
+  const snapshot: PersistedSecurityState = (() => {
+    pruneSecurityMaps();
+    return {
+      revokedJtis: Object.fromEntries(revokedJtis.entries()),
+      userTokenInvalidBefore: Object.fromEntries(userTokenInvalidBefore.entries()),
+      failedAttempts: Object.fromEntries(failedAttempts.entries()),
+      updatedAt: new Date().toISOString(),
+    };
+  })();
+
+  securityStatePersistQueue = securityStatePersistQueue
+    .then(() =>
+      atomicWriteJson(targetFile, snapshot, { mode: 0o600, keepBackup: true }).catch(() => {})
+    )
+    .catch(() => {});
+}
+
+export async function flushAuthSecurityState(): Promise<void> {
+  await securityStatePersistQueue;
+}
 
 function checkRateLimit(clientKey: string): void {
   const now = Date.now();
@@ -83,6 +198,7 @@ function checkRateLimit(clientKey: string): void {
   if (!record) return;
   if (now > record.resetAt) {
     failedAttempts.delete(clientKey);
+    schedulePersistSecurityState();
     return;
   }
   if (record.count >= MAX_FAILED_ATTEMPTS) {
@@ -101,10 +217,13 @@ function recordFailure(clientKey: string): void {
   } else {
     existing.count += 1;
   }
+  schedulePersistSecurityState();
 }
 
 function clearFailures(clientKey: string): void {
-  failedAttempts.delete(clientKey);
+  if (failedAttempts.delete(clientKey)) {
+    schedulePersistSecurityState();
+  }
 }
 
 function hashPassword(password: string, saltHex: string): Buffer {
@@ -143,8 +262,7 @@ async function readLegacyCredential(): Promise<LegacyStoredCredential | null> {
 
 async function readUsers(): Promise<StoredUserRecord[]> {
   try {
-    const raw = await fs.readFile(getUsersFile(), 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = await safeReadJson<unknown>(getUsersFile(), null);
     if (Array.isArray(parsed)) {
       return parsed.filter(
         (u): u is StoredUserRecord =>
@@ -153,36 +271,36 @@ async function readUsers(): Promise<StoredUserRecord[]> {
           typeof u.username === 'string' &&
           typeof u.salt === 'string' &&
           typeof u.passwordHash === 'string' &&
-          (u.role === 'secops-lead' || u.role === 'backend-dev')
+          isValidOperatorRole(u.role)
       );
     }
   } catch {
-    // Check for legacy single-user auth.json and migrate seamlessly as secops-lead
-    const legacy = await readLegacyCredential();
-    if (legacy) {
-      const migrated: StoredUserRecord = {
-        id: 'user-lead-primary',
-        username: legacy.username,
-        displayName: legacy.username,
-        role: 'secops-lead',
-        salt: legacy.salt,
-        passwordHash: legacy.passwordHash,
-        active: true,
-        createdAt: legacy.createdAt || new Date().toISOString(),
-        lastLoginAt: null,
-      };
-      await writeUsers([migrated]).catch(() => {});
-      return [migrated];
-    }
+    // Fall through to legacy migration
+  }
+  // Check for legacy single-user auth.json and migrate seamlessly as secops-lead
+  const legacy = await readLegacyCredential();
+  if (legacy) {
+    const migrated: StoredUserRecord = {
+      id: 'user-lead-primary',
+      username: legacy.username,
+      displayName: legacy.username,
+      role: 'secops-lead',
+      salt: legacy.salt,
+      passwordHash: legacy.passwordHash,
+      active: true,
+      createdAt: legacy.createdAt || new Date().toISOString(),
+      lastLoginAt: null,
+    };
+    await writeUsers([migrated]).catch(() => {});
+    return [migrated];
   }
   return [];
 }
 
 async function writeUsers(users: StoredUserRecord[]): Promise<void> {
-  await fs.mkdir(getWorkspacesRoot(), { recursive: true });
-  await fs.writeFile(getUsersFile(), JSON.stringify(users, null, 2), {
-    encoding: 'utf-8',
+  await atomicWriteJson(getUsersFile(), users, {
     mode: 0o600,
+    keepBackup: true,
   });
 }
 
@@ -275,7 +393,7 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
       typeof payload.jti !== 'string' ||
       typeof payload.exp !== 'number' ||
       typeof payload.iat !== 'number' ||
-      (payload.role !== 'secops-lead' && payload.role !== 'backend-dev')
+      !isValidOperatorRole(payload.role)
     ) {
       return null;
     }
@@ -300,10 +418,11 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
 export function revokeSessionToken(token: string | undefined | null): void {
   const payload = verifySessionToken(token);
   if (payload) {
-    revokedJtis.add(payload.jti);
+    revokedJtis.set(payload.jti, payload.exp);
     if (revokedJtis.size > 5000) {
-      revokedJtis.clear();
+      pruneSecurityMaps();
     }
+    schedulePersistSecurityState();
   }
 }
 
@@ -355,13 +474,8 @@ export async function setupInitialOperator(
     lastLoginAt: new Date().toISOString(),
   };
 
-  await fs.mkdir(getWorkspacesRoot(), { recursive: true });
   // Exclusive create ('wx') prevents TOCTOU race conditions on first-run bootstrap
-  await fs.writeFile(getUsersFile(), JSON.stringify([record], null, 2), {
-    encoding: 'utf-8',
-    mode: 0o600,
-    flag: 'wx',
-  });
+  await exclusiveCreateJson(getUsersFile(), [record], 0o600);
 
   return {
     token: issueSessionToken(username, 'secops-lead', username),
@@ -376,6 +490,7 @@ export async function authenticateOperator(
   rawPassword: string,
   clientKey: string
 ): Promise<{ token: string; username: string; role: OperatorRole; displayName: string }> {
+  await initAuthSecurityState();
   checkRateLimit(clientKey);
 
   const username = rawUsername.trim();
@@ -430,8 +545,14 @@ export async function authenticateOperator(
   }
 
   clearFailures(clientKey);
-  target.lastLoginAt = new Date().toISOString();
-  await writeUsers(users).catch(() => {});
+  await withFileLock(getUsersFile(), async () => {
+    const latest = await readUsers();
+    const match = latest.find((u) => u.id === target.id);
+    if (match) {
+      match.lastLoginAt = new Date().toISOString();
+      await writeUsers(latest).catch(() => {});
+    }
+  });
 
   return {
     token: issueSessionToken(target.username, target.role, target.displayName),
@@ -468,7 +589,7 @@ export async function createTeamUser(input: {
 }): Promise<TeamUserView> {
   const username = validateUsername(input.username || '');
   const password = validatePassword(input.password || '');
-  const role: OperatorRole = input.role === 'secops-lead' ? 'secops-lead' : 'backend-dev';
+  const role: OperatorRole = normalizeOperatorRole(input.role);
   const displayName = (input.displayName || '').trim().slice(0, 64) || username;
 
   const envCred = getEnvCredential();
@@ -476,28 +597,30 @@ export async function createTeamUser(input: {
     throw new Error('Cet identifiant est réservé au compte principal configuré via variables serveur.');
   }
 
-  const users = await readUsers();
-  if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
-    throw new Error(`L’identifiant "${username}" existe déjà.`);
-  }
+  return withFileLock(getUsersFile(), async () => {
+    const users = await readUsers();
+    if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error(`L’identifiant "${username}" existe déjà.`);
+    }
 
-  const salt = crypto.randomBytes(16).toString('hex');
-  const passwordHash = hashPassword(password, salt).toString('hex');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(password, salt).toString('hex');
 
-  const record: StoredUserRecord = {
-    id: `usr-${crypto.randomBytes(4).toString('hex')}`,
-    username,
-    displayName,
-    role,
-    salt,
-    passwordHash,
-    active: true,
-    createdAt: new Date().toISOString(),
-    lastLoginAt: null,
-  };
+    const record: StoredUserRecord = {
+      id: `usr-${crypto.randomBytes(4).toString('hex')}`,
+      username,
+      displayName,
+      role,
+      salt,
+      passwordHash,
+      active: true,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+    };
 
-  await writeUsers([...users, record]);
-  return toUserView(record);
+    await writeUsers([...users, record]);
+    return toUserView(record);
+  });
 }
 
 export async function updateTeamUser(
@@ -514,61 +637,64 @@ export async function updateTeamUser(
     throw new Error('Ce compte est géré par les variables serveur (.env).');
   }
 
-  const users = await readUsers();
-  const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) {
-    throw new Error('Compte utilisateur introuvable.');
-  }
-
-  const target = { ...users[idx] };
-  const envCred = getEnvCredential();
-  const activeLeadsCount =
-    users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
-
-  if (patch.role && patch.role !== target.role) {
-    if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
-      throw new Error('Impossible de rétrograder le dernier Responsable SecOps actif.');
+  return withFileLock(getUsersFile(), async () => {
+    const users = await readUsers();
+    const idx = users.findIndex((u) => u.id === userId);
+    if (idx === -1) {
+      throw new Error('Compte utilisateur introuvable.');
     }
-    if (target.username.toLowerCase() === actorUsername.toLowerCase() && patch.role !== 'secops-lead') {
-      throw new Error('Vous ne pouvez pas retirer votre propre rôle Responsable SecOps.');
+
+    const target = { ...users[idx] };
+    const envCred = getEnvCredential();
+    const activeLeadsCount =
+      users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
+
+    if (patch.role && patch.role !== target.role) {
+      if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
+        throw new Error('Impossible de rétrograder le dernier Responsable SecOps actif.');
+      }
+      if (target.username.toLowerCase() === actorUsername.toLowerCase() && patch.role !== 'secops-lead') {
+        throw new Error('Vous ne pouvez pas retirer votre propre rôle Responsable SecOps.');
+      }
+      target.role = normalizeOperatorRole(patch.role);
     }
-    target.role = patch.role === 'secops-lead' ? 'secops-lead' : 'backend-dev';
-  }
 
-  if (typeof patch.active === 'boolean' && patch.active !== target.active) {
-    if (!patch.active && target.role === 'secops-lead' && activeLeadsCount <= 1) {
-      throw new Error('Impossible de suspendre le dernier Responsable SecOps actif.');
+    if (typeof patch.active === 'boolean' && patch.active !== target.active) {
+      if (!patch.active && target.role === 'secops-lead' && activeLeadsCount <= 1) {
+        throw new Error('Impossible de suspendre le dernier Responsable SecOps actif.');
+      }
+      if (!patch.active && target.username.toLowerCase() === actorUsername.toLowerCase()) {
+        throw new Error('Vous ne pouvez pas suspendre votre propre session active.');
+      }
+      target.active = patch.active;
     }
-    if (!patch.active && target.username.toLowerCase() === actorUsername.toLowerCase()) {
-      throw new Error('Vous ne pouvez pas suspendre votre propre session active.');
+
+    if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
+      target.displayName = patch.displayName.trim().slice(0, 64);
     }
-    target.active = patch.active;
-  }
 
-  if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
-    target.displayName = patch.displayName.trim().slice(0, 64);
-  }
+    if (typeof patch.password === 'string' && patch.password.length > 0) {
+      const validPass = validatePassword(patch.password);
+      const salt = crypto.randomBytes(16).toString('hex');
+      target.salt = salt;
+      target.passwordHash = hashPassword(validPass, salt).toString('hex');
+    }
 
-  if (typeof patch.password === 'string' && patch.password.length > 0) {
-    const validPass = validatePassword(patch.password);
-    const salt = crypto.randomBytes(16).toString('hex');
-    target.salt = salt;
-    target.passwordHash = hashPassword(validPass, salt).toString('hex');
-  }
+    users[idx] = target;
+    await writeUsers(users);
 
-  users[idx] = target;
-  await writeUsers(users);
+    // Invalidate existing tokens if suspended, password changed, or role changed (persisted to disk)
+    if (
+      typeof patch.active === 'boolean' ||
+      typeof patch.role === 'string' ||
+      (typeof patch.password === 'string' && patch.password.length > 0)
+    ) {
+      userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
+      schedulePersistSecurityState();
+    }
 
-  // Invalidate existing tokens if suspended, password changed, or role changed
-  if (
-    typeof patch.active === 'boolean' ||
-    typeof patch.role === 'string' ||
-    (typeof patch.password === 'string' && patch.password.length > 0)
-  ) {
-    userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
-  }
-
-  return toUserView(target);
+    return toUserView(target);
+  });
 }
 
 export async function deleteTeamUser(userId: string, actorUsername: string): Promise<void> {
@@ -576,24 +702,27 @@ export async function deleteTeamUser(userId: string, actorUsername: string): Pro
     throw new Error('Impossible de supprimer le compte géré par les variables serveur.');
   }
 
-  const users = await readUsers();
-  const target = users.find((u) => u.id === userId);
-  if (!target) {
-    throw new Error('Compte utilisateur introuvable.');
-  }
+  await withFileLock(getUsersFile(), async () => {
+    const users = await readUsers();
+    const target = users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('Compte utilisateur introuvable.');
+    }
 
-  if (target.username.toLowerCase() === actorUsername.toLowerCase()) {
-    throw new Error('Vous ne pouvez pas supprimer votre propre compte.');
-  }
+    if (target.username.toLowerCase() === actorUsername.toLowerCase()) {
+      throw new Error('Vous ne pouvez pas supprimer votre propre compte.');
+    }
 
-  const envCred = getEnvCredential();
-  const activeLeadsCount =
-    users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
+    const envCred = getEnvCredential();
+    const activeLeadsCount =
+      users.filter((u) => u.role === 'secops-lead' && u.active).length + (envCred ? 1 : 0);
 
-  if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
-    throw new Error('Impossible de supprimer le dernier Responsable SecOps actif.');
-  }
+    if (target.role === 'secops-lead' && target.active && activeLeadsCount <= 1) {
+      throw new Error('Impossible de supprimer le dernier Responsable SecOps actif.');
+    }
 
-  await writeUsers(users.filter((u) => u.id !== userId));
-  userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
+    await writeUsers(users.filter((u) => u.id !== userId));
+    userTokenInvalidBefore.set(target.username.toLowerCase(), Date.now() + 1);
+    schedulePersistSecurityState();
+  });
 }

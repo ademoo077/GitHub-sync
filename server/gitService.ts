@@ -6,13 +6,16 @@ import { promisify } from 'node:util';
 import { controlContainer } from './dockerService.ts';
 import { scanRepoForLeakedSecrets } from './envVaultService.ts';
 import {
+  clearDefaultOrg,
   clearGithubAppConfig,
   clearGlobalPat,
   deleteEncryptedRepoToken,
+  getDefaultOrg,
   getEncryptedRepoToken,
   getGithubAppSecrets,
   getGlobalPat,
   hasStoredRepoToken,
+  saveDefaultOrg,
   saveGlobalPat,
   setEncryptedRepoToken,
 } from './githubAuthStore.ts';
@@ -678,6 +681,7 @@ export async function getGithubConfigStatus(): Promise<{
   appSlug?: string;
   installationId?: string;
   orgs?: string[];
+  defaultOrg?: string | null;
   scopes?: string[];
   tokenValid?: boolean;
   capabilities?: GithubVerificationReport['capabilities'];
@@ -687,6 +691,7 @@ export async function getGithubConfigStatus(): Promise<{
 }> {
   const appSecrets = await getGithubAppSecrets();
   const storedGlobalPat = await getGlobalPat();
+  const defaultOrg = await getDefaultOrg();
   const envToken = process.env.GITHUB_TOKEN?.trim();
 
   if (!appSecrets && !storedGlobalPat && !envToken) {
@@ -695,7 +700,8 @@ export async function getGithubConfigStatus(): Promise<{
       githubAppConfigured: false,
       authMode: 'none',
       githubUsername: null,
-      orgs: [],
+      orgs: defaultOrg ? [defaultOrg] : [],
+      defaultOrg,
       scopes: [],
       tokenValid: false,
       capabilities: [],
@@ -705,6 +711,9 @@ export async function getGithubConfigStatus(): Promise<{
   }
 
   const report = await verifyGithubCapabilities();
+  const mergedOrgs = Array.from(
+    new Set([...(report.orgs || []), ...(defaultOrg ? [defaultOrg] : [])])
+  );
   return {
     envTokenConfigured: Boolean(envToken || storedGlobalPat || appSecrets),
     githubAppConfigured: Boolean(appSecrets),
@@ -712,7 +721,8 @@ export async function getGithubConfigStatus(): Promise<{
     githubUsername: report.username,
     appSlug: report.appSlug,
     installationId: report.installationId,
-    orgs: report.orgs,
+    orgs: mergedOrgs,
+    defaultOrg,
     scopes: report.scopes,
     tokenValid: report.valid,
     capabilities: report.capabilities,
@@ -757,6 +767,17 @@ export async function saveGlobalGithubPat(token: string): Promise<GithubVerifica
 
 export async function removeGlobalGithubPat(): Promise<void> {
   await clearGlobalPat();
+}
+
+export async function saveDefaultGithubOrg(org: string): Promise<{ defaultOrg: string; verify: GithubVerificationReport | null }> {
+  const defaultOrg = await saveDefaultOrg(org);
+  const cred = await resolveGithubCredential().catch(() => null);
+  const verify = cred ? await verifyGithubCapabilities({ org: defaultOrg }).catch(() => null) : null;
+  return { defaultOrg, verify };
+}
+
+export async function removeDefaultGithubOrg(): Promise<void> {
+  await clearDefaultOrg();
 }
 
 export async function createGithubRepository(input: {
@@ -809,26 +830,24 @@ export async function createGithubRepository(input: {
     authLogin = typeof whoRes?.data?.login === 'string' ? whoRes.data.login : null;
   }
 
-  let cleanOrg = input.org?.trim().replace(/^@/, '') || '';
+  const defaultOrg = await getDefaultOrg();
+  const explicitOrg = input.org?.trim().replace(/^@/, '') || '';
+  let cleanOrg = explicitOrg || defaultOrg || '';
   if (cleanOrg && !SAFE_GITHUB_SLUG_REGEX.test(cleanOrg)) {
     throw new Error('Nom d’organisation GitHub invalide.');
   }
-  if (cleanOrg && authLogin && cleanOrg.toLowerCase() === authLogin.toLowerCase()) {
+
+  const isGithubAppOrg = cred.authMode === 'github-app' && cred.accountType === 'Organization';
+  if (cleanOrg && authLogin && cleanOrg.toLowerCase() === authLogin.toLowerCase() && !isGithubAppOrg) {
     cleanOrg = '';
   }
 
-  // GitHub App tokens on an organization create under /orgs/{org}/repos; user installations or PATs use /user/repos
-  let endpoint = cleanOrg
-    ? `/orgs/${encodeURIComponent(cleanOrg)}/repos`
-    : '/user/repos';
-  if (!cleanOrg && cred.authMode === 'github-app' && authLogin) {
-    const instRes = await githubRequest<{ account?: { type?: string } }>(
-      `/app/installations/${encodeURIComponent(cred.installationId || '')}`,
-      { token: effectiveToken }
-    ).catch(() => null);
-    if (instRes?.data?.account?.type === 'Organization') {
-      endpoint = `/orgs/${encodeURIComponent(authLogin)}/repos`;
-    }
+  // GitHub App tokens on an organization must always create under /orgs/{org}/repos (even when org === accountLogin).
+  let endpoint = '/user/repos';
+  if (isGithubAppOrg && (cleanOrg || authLogin)) {
+    endpoint = `/orgs/${encodeURIComponent(cleanOrg || authLogin!)}/repos`;
+  } else if (cleanOrg) {
+    endpoint = `/orgs/${encodeURIComponent(cleanOrg)}/repos`;
   }
 
   try {

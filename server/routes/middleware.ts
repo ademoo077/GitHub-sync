@@ -85,6 +85,91 @@ export const requireSecOpsLead: express.RequestHandler = (req, res, next) => {
   next();
 };
 
+export const requireBackendOrSecOps: express.RequestHandler = (req, res, next) => {
+  const authReq = req as AuthRequest;
+  if (authReq.authRole !== 'secops-lead' && authReq.authRole !== 'backend-dev') {
+    res.status(403).json({
+      error: 'Action réservée au Développeur Backend ou au Responsable SecOps.',
+    });
+    return;
+  }
+  next();
+};
+
+/**
+ * Enforces least-privilege boundaries for the frontend-dev role across shared API namespaces:
+ * allows read-only access to repositories/files/deployments/OpenAPI and safe API testing,
+ * while rejecting backend mutations, secret access, and infrastructure changes with HTTP 403.
+ */
+export const enforceFrontendDevBoundary: express.RequestHandler = (req, res, next) => {
+  const authReq = req as AuthRequest;
+  if (authReq.authRole !== 'frontend-dev') {
+    next();
+    return;
+  }
+
+  const fullPath = ((req.baseUrl || '') + (req.path || '')).replace(/\/+$/, '') || '/';
+  const method = req.method.toUpperCase();
+
+  // Read-only access to deployments list so frontend-dev discovers live API URLs & ports
+  if (fullPath === '/api/deploy/deployments' && method === 'GET') {
+    next();
+    return;
+  }
+
+  // Block all other deploy/pipeline/docker/vault/db-studio/backups/nodes/secops/cicd endpoints
+  if (
+    fullPath.startsWith('/api/deploy') ||
+    fullPath.startsWith('/api/docker') ||
+    fullPath.startsWith('/api/vault') ||
+    fullPath.startsWith('/api/db-studio') ||
+    fullPath.startsWith('/api/backups') ||
+    fullPath.startsWith('/api/nodes') ||
+    fullPath.startsWith('/api/secops') ||
+    fullPath.startsWith('/api/cicd')
+  ) {
+    res.status(403).json({
+      error:
+        'Accès restreint pour le rôle Développeur Frontend : utilisez le Frontend Hub pour consulter et tester les API.',
+    });
+    return;
+  }
+
+  // Repos: allow read-only browsing (except GitHub credential endpoints)
+  if (fullPath.startsWith('/api/repos')) {
+    const isGithubCredRoute =
+      fullPath.startsWith('/api/repos/github-status') ||
+      fullPath.startsWith('/api/repos/github-verify') ||
+      fullPath.startsWith('/api/repos/github-app') ||
+      fullPath.startsWith('/api/repos/github-pat') ||
+      fullPath.startsWith('/api/repos/github-org');
+    if (isGithubCredRoute || method !== 'GET') {
+      res.status(403).json({
+        error: 'Le rôle Développeur Frontend dispose d’un accès lecture seule sur les dépôts.',
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  // Observability: allow OpenAPI inspection and SSRF-safe API tester only
+  if (fullPath.startsWith('/api/observability')) {
+    const allowOpenApiRead = method === 'GET' && /^\/api\/observability\/openapi\/[^/]+$/.test(fullPath);
+    const allowApiTest = method === 'POST' && fullPath === '/api/observability/api-test';
+    if (!allowOpenApiRead && !allowApiTest) {
+      res.status(403).json({
+        error: 'Terminal conteneur, flux système et métriques hôte réservés au Backend / SecOps.',
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  next();
+};
+
 export function sendSafeError(
   res: express.Response,
   err: unknown,

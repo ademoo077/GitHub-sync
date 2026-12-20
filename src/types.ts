@@ -52,6 +52,7 @@ export interface GithubConfigStatus {
   appSlug?: string;
   installationId?: string;
   orgs?: string[];
+  defaultOrg?: string | null;
   scopes?: string[];
   tokenValid?: boolean;
   capabilities?: GithubCapabilityItem[];
@@ -170,7 +171,7 @@ export interface RepoFileEntry {
   modifiedAt: string;
 }
 
-export type OperatorRole = 'secops-lead' | 'backend-dev';
+export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
 
 export interface TeamUserView {
   id: string;
@@ -1111,4 +1112,122 @@ export interface FeedbackItem {
   reviewedBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type BackendEndpointStatus = 'draft' | 'ready' | 'breaking' | 'deprecated';
+export type FrontendIntegrationStatus = 'todo' | 'in-progress' | 'integrated' | 'blocked';
+export type SyncNoteType =
+  | 'missing-endpoint'
+  | 'field-change'
+  | 'bug-response'
+  | 'cors-auth'
+  | 'question';
+export type SyncNoteStatus = 'open' | 'in-progress' | 'resolved';
+
+export interface FrontendHubEndpoint {
+  id: string;
+  method: HttpMethod;
+  path: string;
+  summary: string;
+  tag: string;
+  source: 'code-scan' | 'openapi' | 'manual';
+  sourceFile?: string;
+  authRequired: boolean;
+  authType?: 'bearer' | 'cookie' | 'api-key' | 'none';
+  requestExample?: string;
+  responseExample?: string;
+  queryParams?: string[];
+  pathParams?: string[];
+  backendStatus: BackendEndpointStatus;
+  frontendStatus: FrontendIntegrationStatus;
+  frontendScreen?: string;
+  frontendNote?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface FrontendHubModelSchema {
+  name: string;
+  kind: 'interface' | 'type' | 'dto' | 'model';
+  sourceFile: string;
+  snippet: string;
+}
+
+export interface FrontendHubEnvHint {
+  key: string;
+  valuePreview: string;
+  scope: 'public-frontend' | 'api-config' | 'cors' | 'other';
+  isSensitiveMasked: boolean;
+}
+
+export interface FrontendHubSyncNote {
+  id: string;
+  type: SyncNoteType;
+  priority: 'low' | 'medium' | 'high';
+  title: string;
+  message: string;
+  endpointRef?: string | null;
+  status: SyncNoteStatus;
+  authorUsername: string;
+  authorDisplayName: string;
+  authorRole: OperatorRole;
+  resolutionNote?: string | null;
+  resolvedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContractDriftReport {
+  hasPublishedSnapshot: boolean;
+  latestVersion: string | null;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  added: Array<{ method: HttpMethod; path: string }>;
+  removed: Array<{ method: HttpMethod; path: string }>;
+  statusChanged: Array<{
+    method: HttpMethod;
+    path: string;
+    from: BackendEndpointStatus;
+    to: BackendEndpointStatus;
+  }>;
+  inSync: boolean;
+}
+
+export interface FrontendHubOverview {
+  repoId: string;
+  repoName: string;
+  branch: string;
+  githubOwnerRepo: string | null;
+  detectedFramework: string;
+  detectedPort: number | null;
+  liveBaseUrl: string | null;
+  corsDetected: boolean;
+  corsSnippet: string | null;
+  openApiFound: boolean;
+  openApiFile: string | null;
+  lastScannedAt: string;
+  stats: {
+    totalEndpoints: number;
+    readyCount: number;
+    draftCount: number;
+    breakingCount: number;
+    integratedCount: number;
+    blockedCount: number;
+    inProgressCount: number;
+    progressPercent: number;
+    openNotesCount: number;
+  };
+  endpoints: FrontendHubEndpoint[];
+  models: FrontendHubModelSchema[];
+  envHints: FrontendHubEnvHint[];
+  notes: FrontendHubSyncNote[];
+  drift: ContractDriftReport;
+  snapshots: Array<{
+    version: string;
+    publishedAt: string;
+    publishedBy: string;
+    note?: string;
+    endpointCount: number;
+  }>;
 }

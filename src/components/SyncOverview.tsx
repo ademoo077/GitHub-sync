@@ -21,10 +21,11 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
-import type { RepoStatusDetail } from '../types';
+import type { OperatorRole, RepoStatusDetail } from '../types';
 
 interface SyncOverviewProps {
   detail: RepoStatusDetail;
+  userRole?: OperatorRole;
   busyAction: string | null;
   onFetch: () => Promise<void>;
   onPull: () => Promise<void>;
@@ -58,6 +59,7 @@ function getStateTone(stateLabel: RepoStatusDetail['stateLabel']) {
 
 export function SyncOverview({
   detail,
+  userRole,
   busyAction,
   onFetch,
   onPull,
@@ -70,6 +72,7 @@ export function SyncOverview({
   onOpenSettings,
   onDeleteProject,
 }: SyncOverviewProps) {
+  const isBackendDev = userRole === 'backend-dev';
   const [commitMessage, setCommitMessage] = useState('');
   const [simFile, setSimFile] = useState('README.md');
   const [simMsg, setSimMsg] = useState('docs(github): mise à jour effectuée depuis GitHub');
@@ -508,44 +511,50 @@ export function SyncOverview({
                       className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
                     />
                     <div className="flex gap-2">
-                      <input
-                        type="text"
-                        name="sync_link_org"
-                        autoComplete="off"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        value={linkOrg}
-                        onChange={(e) => setLinkOrg(e.target.value)}
-                        placeholder="Org (vide = compte perso)"
-                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                      />
+                      {!isBackendDev && (
+                        <input
+                          type="text"
+                          name="sync_link_org"
+                          autoComplete="off"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          value={linkOrg}
+                          onChange={(e) => setLinkOrg(e.target.value)}
+                          placeholder="Org (vide = compte perso)"
+                          className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={() => setLinkPrivate((p) => !p)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] cursor-pointer"
+                        className={`${isBackendDev ? 'w-full justify-center' : ''} inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] cursor-pointer`}
                       >
                         {linkPrivate ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                         {linkPrivate ? 'Privé' : 'Public'}
                       </button>
                     </div>
-                    <input
-                      type="password"
-                      name="sync_link_pat"
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      value={linkToken}
-                      onChange={(e) => setLinkToken(e.target.value)}
-                      placeholder="PAT GitHub (optionnel si GITHUB_TOKEN actif)"
-                      className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
-                    />
+                    {!isBackendDev && (
+                      <input
+                        type="password"
+                        name="sync_link_pat"
+                        autoComplete="new-password"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={linkToken}
+                        onChange={(e) => setLinkToken(e.target.value)}
+                        placeholder="PAT GitHub (optionnel si GITHUB_TOKEN actif)"
+                        className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#06090F] text-slate-900 dark:text-slate-100"
+                      />
+                    )}
                     <button
                       type="submit"
                       disabled={isBusy}
                       className="w-full px-3.5 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-colors cursor-pointer"
                     >
                       {busyAction === 'link-github'
-                        ? 'Création & Push GitHub...'
+                        ? 'Publication sur GitHub...'
+                        : isBackendDev
+                        ? 'Publier sur GitHub'
                         : 'Créer le dépôt sur GitHub & Pousser'}
                     </button>
                   </form>

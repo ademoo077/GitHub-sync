@@ -1,6 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { decryptSecretText, encryptSecretText } from './envVaultService.ts';
+import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 
 interface StoredEncryptedBlob {
   iv: string;
@@ -26,6 +26,7 @@ export interface GithubCredentialsFile {
     encrypted: StoredEncryptedBlob;
     updatedAt: string;
   } | null;
+  defaultOrg?: string | null;
   repoTokens: Record<
     string,
     {
@@ -36,6 +37,7 @@ export interface GithubCredentialsFile {
 }
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const SAFE_ORG_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 
 function getCredsFilePath(): string {
   const root = process.env.SECOPS_WORKSPACES_ROOT
@@ -45,23 +47,19 @@ function getCredsFilePath(): string {
 }
 
 async function readCredsFile(): Promise<GithubCredentialsFile> {
-  try {
-    const raw = await fs.readFile(getCredsFilePath(), 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<GithubCredentialsFile>;
-    return {
-      githubApp: parsed.githubApp || null,
-      globalPat: parsed.globalPat || null,
-      repoTokens: parsed.repoTokens && typeof parsed.repoTokens === 'object' ? parsed.repoTokens : {},
-    };
-  } catch {
-    return { githubApp: null, globalPat: null, repoTokens: {} };
-  }
+  const parsed = await safeReadJson<Partial<GithubCredentialsFile>>(getCredsFilePath(), {});
+  return {
+    githubApp: parsed.githubApp || null,
+    globalPat: parsed.globalPat || null,
+    defaultOrg: typeof parsed.defaultOrg === 'string' && parsed.defaultOrg.trim() ? parsed.defaultOrg.trim() : null,
+    repoTokens: parsed.repoTokens && typeof parsed.repoTokens === 'object' ? parsed.repoTokens : {},
+  };
 }
 
 async function writeCredsFile(data: GithubCredentialsFile): Promise<void> {
-  const filePath = getCredsFilePath();
-  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  await withFileLock(getCredsFilePath(), async () => {
+    await atomicWriteJson(getCredsFilePath(), data, { mode: 0o600, keepBackup: true });
+  });
 }
 
 export async function saveGithubAppConfig(input: {
@@ -241,4 +239,36 @@ export async function hasStoredRepoToken(repoId: string): Promise<boolean> {
   if (!SAFE_ID_REGEX.test(cleanId)) return false;
   const data = await readCredsFile();
   return Boolean(data.repoTokens[cleanId]);
+}
+
+export async function saveDefaultOrg(org: string): Promise<string> {
+  const clean = org.trim().replace(/^@/, '');
+  if (!clean || !SAFE_ORG_REGEX.test(clean)) {
+    throw new Error('Nom d’organisation GitHub invalide (lettres, chiffres et tirets uniquement).');
+  }
+  const data = await readCredsFile();
+  data.defaultOrg = clean;
+  await writeCredsFile(data);
+  return clean;
+}
+
+export async function clearDefaultOrg(): Promise<void> {
+  const data = await readCredsFile();
+  data.defaultOrg = null;
+  await writeCredsFile(data);
+}
+
+export async function getDefaultOrg(): Promise<string | null> {
+  const data = await readCredsFile();
+  if (data.defaultOrg && SAFE_ORG_REGEX.test(data.defaultOrg)) {
+    return data.defaultOrg;
+  }
+  const envOrg = process.env.GITHUB_DEFAULT_ORG?.trim().replace(/^@/, '');
+  if (envOrg && SAFE_ORG_REGEX.test(envOrg)) {
+    return envOrg;
+  }
+  if (data.githubApp?.accountType === 'Organization' && data.githubApp.accountLogin) {
+    return data.githubApp.accountLogin;
+  }
+  return null;
 }

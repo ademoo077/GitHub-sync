@@ -5,11 +5,13 @@ import {
   deleteTeamUser,
   getAuthStatus,
   listTeamUsers,
+  normalizeOperatorRole,
   revokeSessionToken,
   setupInitialOperator,
   updateTeamUser,
   verifySessionToken,
 } from '../authService.ts';
+import { broadcastRealtimeEvent } from '../realtimeHub.ts';
 import {
   type AuthRequest,
   clearSessionCookie,
@@ -99,8 +101,13 @@ export function createAuthRouter(): express.Router {
         username: String(username || ''),
         displayName: typeof displayName === 'string' ? displayName : undefined,
         password: String(password || ''),
-        role: role === 'secops-lead' ? 'secops-lead' : 'backend-dev',
+        role: normalizeOperatorRole(role),
       });
+      const actor = (req as AuthRequest).authUser || '';
+      broadcastRealtimeEvent(
+        { type: 'team:updated', actor, action: 'create', summary: `Compte @${user.username} créé` },
+        { allowedRoles: ['secops-lead'] }
+      );
       res.status(201).json({ user });
     } catch (err) {
       sendSafeError(res, err, 'Création compte impossible', 400);
@@ -116,11 +123,18 @@ export function createAuthRouter(): express.Router {
         userId,
         {
           displayName: typeof displayName === 'string' ? displayName : undefined,
-          role: role === 'secops-lead' || role === 'backend-dev' ? role : undefined,
+          role:
+            role === 'secops-lead' || role === 'backend-dev' || role === 'frontend-dev'
+              ? role
+              : undefined,
           active: typeof active === 'boolean' ? active : undefined,
           password: typeof password === 'string' ? password : undefined,
         },
         actor
+      );
+      broadcastRealtimeEvent(
+        { type: 'team:updated', actor, action: 'update', summary: `Compte @${user.username} mis à jour` },
+        { allowedRoles: ['secops-lead'] }
       );
       res.json({ user });
     } catch (err) {
@@ -133,6 +147,10 @@ export function createAuthRouter(): express.Router {
       const actor = (req as AuthRequest).authUser || '';
       const userId = typeof req.params.id === 'string' ? req.params.id : String(req.params.id || '');
       await deleteTeamUser(userId, actor);
+      broadcastRealtimeEvent(
+        { type: 'team:updated', actor, action: 'delete', summary: 'Compte opérateur supprimé' },
+        { allowedRoles: ['secops-lead'] }
+      );
       res.json({ ok: true });
     } catch (err) {
       sendSafeError(res, err, 'Suppression impossible', 400);

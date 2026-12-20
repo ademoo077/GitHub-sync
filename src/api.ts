@@ -22,6 +22,8 @@ import type {
   FeedbackPriority,
   FeedbackStatus,
   FirewallRule,
+  FrontendHubOverview,
+  FrontendHubSyncNote,
   GithubActionRunInfo,
   GithubConfigStatus,
   GithubVerifyResult,
@@ -78,6 +80,10 @@ let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
 }
 
 export function setUnauthorizedHandler(fn: (() => void) | null) {
@@ -214,6 +220,15 @@ export const api = {
 
   deleteGlobalGithubPat: () =>
     request<{ ok: boolean }>('/api/repos/github-pat', { method: 'DELETE' }),
+
+  saveDefaultGithubOrg: (org: string) =>
+    request<{ defaultOrg: string; verify: GithubVerifyResult | null }>('/api/repos/github-org', {
+      method: 'PUT',
+      body: JSON.stringify({ org }),
+    }),
+
+  deleteDefaultGithubOrg: () =>
+    request<{ ok: boolean }>('/api/repos/github-org', { method: 'DELETE' }),
 
   addRepo: (payload: {
     mode: 'github' | 'github-create' | 'sandbox';
@@ -1124,4 +1139,129 @@ export const api = {
     request<{ ok: boolean }>(`/api/feedbacks/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  // Frontend Sync Hub (Backend ↔ Frontend API Contract & Collaboration)
+  getFrontendHubOverview: (repoId: string) =>
+    request<FrontendHubOverview>(`/api/frontend-hub/${encodeURIComponent(repoId)}`),
+
+  upsertFrontendHubEndpoint: (
+    repoId: string,
+    payload: {
+      method: string;
+      path: string;
+      summary?: string;
+      tag?: string;
+      authRequired?: boolean;
+      authType?: 'bearer' | 'cookie' | 'api-key' | 'none';
+      requestExample?: string;
+      responseExample?: string;
+      queryParams?: string[];
+      backendStatus?: string;
+    }
+  ) =>
+    request<FrontendHubOverview>(`/api/frontend-hub/${encodeURIComponent(repoId)}/endpoints`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateFrontendHubEndpointMeta: (
+    repoId: string,
+    endpointId: string,
+    patch: {
+      backendStatus?: string;
+      summary?: string;
+      tag?: string;
+      authRequired?: boolean;
+      authType?: 'bearer' | 'cookie' | 'api-key' | 'none';
+      requestExample?: string;
+      responseExample?: string;
+      queryParams?: string[];
+    }
+  ) =>
+    request<FrontendHubOverview>(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/endpoints/${encodeURIComponent(endpointId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteFrontendHubEndpoint: (repoId: string, endpointId: string) =>
+    request<FrontendHubOverview>(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/endpoints/${encodeURIComponent(endpointId)}`,
+      { method: 'DELETE' }
+    ),
+
+  updateFrontendHubIntegration: (
+    repoId: string,
+    endpointId: string,
+    patch: {
+      frontendStatus: string;
+      frontendScreen?: string;
+      frontendNote?: string;
+    }
+  ) =>
+    request<FrontendHubOverview>(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/endpoints/${encodeURIComponent(endpointId)}/integration`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  publishFrontendHubSnapshot: (repoId: string, payload: { version: string; note?: string }) =>
+    request<FrontendHubOverview>(`/api/frontend-hub/${encodeURIComponent(repoId)}/snapshots`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createFrontendHubNote: (
+    repoId: string,
+    payload: {
+      type?: string;
+      priority?: string;
+      title: string;
+      message: string;
+      endpointRef?: string | null;
+    }
+  ) =>
+    request<{ note: FrontendHubSyncNote }>(`/api/frontend-hub/${encodeURIComponent(repoId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateFrontendHubNote: (
+    repoId: string,
+    noteId: string,
+    patch: { status?: string; resolutionNote?: string | null }
+  ) =>
+    request<{ note: FrontendHubSyncNote }>(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/notes/${encodeURIComponent(noteId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteFrontendHubNote: (repoId: string, noteId: string) =>
+    request<{ ok: boolean }>(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'DELETE' }
+    ),
+
+  downloadFrontendHubExport: (
+    repoId: string,
+    format: 'openapi' | 'typescript' | 'postman' | 'env'
+  ) => {
+    const ext =
+      format === 'typescript'
+        ? 'apiClient.ts'
+        : format === 'env'
+        ? 'env.local'
+        : `${format}.json`;
+    return downloadWithAuth(
+      `/api/frontend-hub/${encodeURIComponent(repoId)}/export?format=${format}`,
+      `${repoId}-${ext}`
+    );
+  },
 };

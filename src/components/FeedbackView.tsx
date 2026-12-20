@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   MessageSquarePlus,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
@@ -9,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { ConfirmDialog } from './ConfirmDialog';
 import type {
   FeedbackCategory,
   FeedbackItem,
@@ -21,6 +24,7 @@ interface FeedbackViewProps {
   userRole: OperatorRole;
   currentUsername?: string;
   initialContextTab?: string;
+  realtimeTick?: number;
   onNotify: (message: string, isError?: boolean) => void;
 }
 
@@ -52,6 +56,7 @@ const CONTEXT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'general', label: 'Plateforme générale' },
   { value: 'platforms', label: 'Plateformes & Sécurité' },
   { value: 'deploy', label: 'Studio de Déploiement' },
+  { value: 'frontend-hub', label: 'Frontend Hub / API Sync' },
   { value: 'sync', label: 'Git Sync' },
   { value: 'docker', label: 'Docker & Conteneurs' },
   { value: 'team', label: 'Gestion Équipe' },
@@ -107,12 +112,15 @@ export function FeedbackView({
   userRole,
   currentUsername,
   initialContextTab,
+  realtimeTick = 0,
   onNotify,
 }: FeedbackViewProps) {
   const isSecOpsLead = userRole === 'secops-lead';
 
   const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FeedbackItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
@@ -133,6 +141,8 @@ export function FeedbackView({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
   const loadFeedbacks = useCallback(async () => {
+    setLoadError(null);
+    setLoading(true);
     try {
       const res = await api.listFeedbacks();
       setFeedbacks(res.feedbacks);
@@ -146,7 +156,9 @@ export function FeedbackView({
         return next;
       });
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Erreur chargement des feedbacks', true);
+      const msg = err instanceof Error ? err.message : 'Erreur chargement des feedbacks';
+      setLoadError(msg);
+      onNotify(msg, true);
     } finally {
       setLoading(false);
     }
@@ -155,6 +167,12 @@ export function FeedbackView({
   useEffect(() => {
     void loadFeedbacks();
   }, [loadFeedbacks]);
+
+  useEffect(() => {
+    if (realtimeTick > 0) {
+      void loadFeedbacks();
+    }
+  }, [loadFeedbacks, realtimeTick]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -497,6 +515,23 @@ export function FeedbackView({
             </select>
           </div>
 
+          {loadError && (
+            <div className="rounded-xl border border-red-300 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 fade-in">
+              <div className="flex items-start gap-2 text-xs text-red-800 dark:text-red-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                <span>{loadError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadFeedbacks()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-[#0C121D] text-red-700 dark:text-red-300 hover:bg-red-50 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Réessayer
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
           ) : filtered.length === 0 ? (
@@ -580,10 +615,10 @@ export function FeedbackView({
                           <button
                             type="button"
                             disabled={updatingId === fb.id}
-                            onClick={() => handleDelete(fb.id)}
+                            onClick={() => setDeleteTarget(fb)}
                             aria-label={`Supprimer le feedback ${fb.title}`}
                             title="Supprimer ce feedback"
-                            className="p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer"
+                            className="p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -680,6 +715,29 @@ export function FeedbackView({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        tone="danger"
+        busy={deleteTarget ? updatingId === deleteTarget.id : false}
+        title="Supprimer ce feedback ?"
+        description={
+          deleteTarget
+            ? `Le retour « ${deleteTarget.title} » sera retiré définitivement.`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          const id = deleteTarget.id;
+          try {
+            await handleDelete(id);
+          } finally {
+            setDeleteTarget(null);
+          }
+        }}
+      />
     </div>
   );
 }

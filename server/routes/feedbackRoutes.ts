@@ -7,6 +7,7 @@ import {
   updateFeedback,
 } from '../feedbackService.ts';
 import { normalizeActorRole } from '../secopsWorkflowService.ts';
+import { broadcastRealtimeEvent } from '../realtimeHub.ts';
 import { type AuthRequest, requireSecOpsLead, sendSafeError } from './middleware.ts';
 
 function handleFeedbackRouteError(res: express.Response, err: unknown, fallback: string): void {
@@ -48,6 +49,14 @@ export function createFeedbackRouter(): express.Router {
           role: normalizeActorRole(authReq.authRole),
         }
       );
+      broadcastRealtimeEvent({
+        type: 'feedback:updated',
+        actor: authReq.authUser || 'operator',
+        actorDisplayName: authReq.authDisplayName || authReq.authUser,
+        entity: 'feedback',
+        action: 'create',
+        summary: `Nouveau feedback : ${feedback.title}`,
+      });
       res.status(201).json({ feedback });
     } catch (err) {
       handleFeedbackRouteError(res, err, 'Impossible d’enregistrer le feedback');
@@ -74,6 +83,14 @@ export function createFeedbackRouter(): express.Router {
           role: normalizeActorRole(authReq.authRole),
         }
       );
+      broadcastRealtimeEvent({
+        type: 'feedback:updated',
+        actor: authReq.authUser || 'secops-lead',
+        actorDisplayName: authReq.authDisplayName || authReq.authUser,
+        entity: 'feedback',
+        action: 'update',
+        summary: `Feedback mis à jour (${feedback.status})`,
+      });
       res.json({ feedback });
     } catch (err) {
       handleFeedbackRouteError(res, err, 'Impossible de mettre à jour le feedback');
@@ -88,6 +105,14 @@ export function createFeedbackRouter(): express.Router {
         username: authReq.authUser || 'operator',
         displayName: authReq.authDisplayName || authReq.authUser || 'Opérateur',
         role: normalizeActorRole(authReq.authRole),
+      });
+      broadcastRealtimeEvent({
+        type: 'feedback:updated',
+        actor: authReq.authUser || 'operator',
+        actorDisplayName: authReq.authDisplayName || authReq.authUser,
+        entity: 'feedback',
+        action: 'delete',
+        summary: 'Feedback supprimé',
       });
       res.json({ ok: true });
     } catch (err) {
