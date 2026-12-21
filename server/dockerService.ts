@@ -1402,6 +1402,7 @@ ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
     case 'react-vite':
     case 'vue-vite':
     case 'angular-spa':
+    case 'react-native':
       return `# syntax=docker/dockerfile:1.7
 FROM node:26-alpine AS builder
 WORKDIR /app
@@ -1473,6 +1474,7 @@ async function detectRepoStackPreset(repoDir: string): Promise<string> {
   if (await exists('package.json')) {
     const pkg = await fs.readFile(path.join(repoDir, 'package.json'), 'utf-8').catch(() => '');
     if (pkg.includes('"vue"')) return 'vue-vite';
+    if (pkg.includes('"react-native"') || pkg.includes('"expo"')) return 'react-native';
     if (pkg.includes('"react"') && !pkg.includes('@nestjs/core')) return 'react-vite';
   }
   return 'nestjs';

@@ -30,6 +30,7 @@ const STACK_OPTIONS = [
   { id: 'react-vite', label: 'React 19.3 / Vite TypeScript' },
   { id: 'vue-vite', label: 'Vue 3.5 / Vite TypeScript' },
   { id: 'angular-spa', label: 'Angular 21 SPA' },
+  { id: 'react-native', label: 'React Native 0.89 / Expo SDK 58' },
 ];
 
 export function ScaffoldRepairModal({

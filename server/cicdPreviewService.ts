@@ -198,6 +198,9 @@ export async function detectRepoStackHint(repoDir: string): Promise<{
     if (pkg.includes('@nestjs/core')) return { templateId: 'nestjs-node', port: 3000, healthPath: '/health' };
     if (pkg.includes('"next"')) return { templateId: 'nextjs-node', port: 3000, healthPath: '/api/health' };
     if (pkg.includes('"vue"')) return { templateId: 'vue-vite', port: 8080, healthPath: '/health' };
+    if (pkg.includes('"react-native"') || pkg.includes('"expo"')) {
+      return { templateId: 'react-native', port: 8080, healthPath: '/health' };
+    }
     if (pkg.includes('"react"')) return { templateId: 'react-vite', port: 8080, healthPath: '/health' };
     return { templateId: 'nestjs-node', port: 3000, healthPath: '/health' };
   }
@@ -221,6 +224,7 @@ function getCodeQlLanguageForTemplate(templateId: string): string | null {
     case 'react-vite':
     case 'vue-vite':
     case 'angular-spa':
+    case 'react-native':
       return 'javascript-typescript';
     case 'python-fastapi':
       return 'python';
@@ -243,7 +247,8 @@ export function generateDependabotYaml(templateId: string): string {
     templateId === 'nextjs-node' ||
     templateId === 'react-vite' ||
     templateId === 'vue-vite' ||
-    templateId === 'angular-spa'
+    templateId === 'angular-spa' ||
+    templateId === 'react-native'
   ) {
     ecosystems.push({ ecosystem: 'npm', directory: '/' });
   } else if (templateId === 'laravel-php') {
@@ -438,7 +443,8 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
   } else if (
     templateId === 'react-vite' ||
     templateId === 'vue-vite' ||
-    templateId === 'angular-spa'
+    templateId === 'angular-spa' ||
+    templateId === 'react-native'
   ) {
     testSteps = `      - name: Setup Node.js 26 LTS
         uses: ${PINNED_GITHUB_ACTIONS.setupNode}

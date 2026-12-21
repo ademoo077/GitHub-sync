@@ -10,6 +10,7 @@ export type StackTemplateId =
   | 'react-vite'
   | 'vue-vite'
   | 'angular-spa'
+  | 'react-native'
   | 'postgres-redis'
   | 'wordpress-hardened';
 
@@ -187,6 +188,23 @@ export const STACK_TEMPLATES: DeployTemplateInfo[] = [
     codeqlLanguage: 'javascript-typescript',
   },
   {
+    id: 'react-native',
+    kind: 'frontend',
+    name: 'React Native / Expo Mobile',
+    stackLabel: 'React Native 0.89 + Expo SDK 58 (58.1.4) + TypeScript (iOS / Android)',
+    description:
+      'Application mobile cross-platform iOS / Android générée avec create-expo-app (TypeScript, Metro) avec export Web statique servi par Nginx non-root.',
+    defaultPort: 8080,
+    healthPath: '/health',
+    dbEngine: 'none',
+    recommendedCpu: '1.0',
+    recommendedMemoryMb: 1024,
+    runtimeImage: 'nginx:1.27-alpine',
+    technologies: ['React Native 0.89', 'Expo SDK 58', 'TypeScript', 'iOS / Android', 'Nginx'],
+    targetArchitectures: ['linux/amd64', 'linux/arm64'],
+    codeqlLanguage: 'javascript-typescript',
+  },
+  {
     id: 'postgres-redis',
     kind: 'infra',
     name: 'PostgreSQL 18 + Redis 8.2',
@@ -232,6 +250,7 @@ export const OFFICIAL_STACK_IDS: StackTemplateId[] = [
   'react-vite',
   'vue-vite',
   'angular-spa',
+  'react-native',
 ];
 
 export function getTemplateById(id?: string | null): DeployTemplateInfo {

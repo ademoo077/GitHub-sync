@@ -1,0 +1,42 @@
+{
+  "id": "react-native",
+  "name": "React Native / Expo Mobile",
+  "kind": "frontend",
+  "source": "create-expo-app (blank-typescript)",
+  "version": "0.89.0",
+  "dockerImage": "node:26.15.1-alpine",
+  "generatorCommand": "npx --yes create-expo-app@latest app --template blank-typescript",
+  "generatedAt": "2026-12-21T13:58:00.000Z",
+  "generationMode": "offline-snapshot",
+  "needsDockerRefresh": true,
+  "excludedPatterns": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "target",
+    "dist",
+    ".expo",
+    "web-build",
+    ".next",
+    ".angular",
+    ".env",
+    "manifest.json"
+  ],
+  "files": [
+    ".editorconfig",
+    ".env.example",
+    ".gitignore",
+    "App.tsx",
+    "app.json",
+    "assets/.gitkeep",
+    "babel.config.js",
+    "index.ts",
+    "package.json",
+    "src/screens/HomeScreen.tsx",
+    "src/services/api.ts",
+    "tsconfig.json"
+  ]
+}

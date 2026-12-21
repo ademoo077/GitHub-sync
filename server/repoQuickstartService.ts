@@ -93,6 +93,12 @@ export function getQuickstartCommandsForTemplate(
         commands: [...cloneLines, 'npm ci', 'npx ng serve'],
         envHint: 'Renseignez l’URL API dans les fichiers d’environnement Angular.',
       };
+    case 'react-native':
+      return {
+        commands: [...cloneLines, 'cp .env.example .env', 'npm ci', 'npx expo start'],
+        envHint:
+          'Configurez EXPO_PUBLIC_API_URL dans .env (utilisez l’IP LAN pour tester sur appareil physique iOS/Android).',
+      };
     default:
       return {
         commands: [...cloneLines],
@@ -151,6 +157,7 @@ const SHORT_TEMPLATE_NAMES: Record<string, string> = {
   'react-vite': 'React',
   'vue-vite': 'Vue',
   'angular-spa': 'Angular',
+  'react-native': 'React Native',
   'postgres-redis': 'PostgreSQL + Redis',
   'wordpress-hardened': 'WordPress',
 };

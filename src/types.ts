@@ -711,6 +711,10 @@ export type StackTemplateId =
   | 'go-microservice'
   | 'java-springboot'
   | 'laravel-php'
+  | 'react-vite'
+  | 'vue-vite'
+  | 'angular-spa'
+  | 'react-native'
   | 'postgres-redis'
   | 'wordpress-hardened';
 

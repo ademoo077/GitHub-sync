@@ -65,6 +65,14 @@ function buildReadmeContent(opts: {
 - **Démarrage local Artisan :** \`composer install && cp .env.example .env && php artisan key:generate && php artisan migrate --seed && php artisan serve\`
 - **Qualité & tests :** \`./vendor/bin/pint --test && php artisan app:health && php artisan test\`
 `
+      : template.id === 'react-native'
+      ? `
+## Démarrage mobile (React Native / Expo)
+
+- **Lancer en développement (Expo Go / Simulateur) :** \`cp .env.example .env && npm ci && npx expo start\`
+- **Android / iOS :** \`npm run android\` ou \`npm run ios\`
+- **Vérification TypeScript & export Web :** \`npm run lint && npm run build\`
+`
       : '';
 
   const sourceLine = manifestSource
@@ -115,7 +123,8 @@ function shouldWriteDockerfile(templateId: string): boolean {
     templateId === 'laravel-php' ||
     templateId === 'react-vite' ||
     templateId === 'vue-vite' ||
-    templateId === 'angular-spa'
+    templateId === 'angular-spa' ||
+    templateId === 'react-native'
   );
 }
 

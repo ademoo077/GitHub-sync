@@ -35,6 +35,7 @@ const FRONTEND_STACKS = [
   { id: 'react-vite', label: 'React / Vite' },
   { id: 'vue-vite', label: 'Vue / Vite' },
   { id: 'angular-spa', label: 'Angular' },
+  { id: 'react-native', label: 'React Native' },
 ];
 
 function PermissionCell({ allowed, isAr }: { allowed: boolean; isAr: boolean }) {

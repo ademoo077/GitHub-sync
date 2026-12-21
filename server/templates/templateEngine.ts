@@ -294,5 +294,20 @@ export function getPlatformGitignoreAdditions(templateId: string): string[] {
       '.phpunit.result.cache',
     ];
   }
+  if (templateId === 'react-native') {
+    return [
+      ...common,
+      '.expo/',
+      'web-build/',
+      'dist/',
+      'expo-env.d.ts',
+      'android/',
+      'ios/',
+      '*.jks',
+      '*.p8',
+      '*.p12',
+      '*.mobileprovision',
+    ];
+  }
   return common;
 }

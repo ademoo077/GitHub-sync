@@ -22,8 +22,8 @@ import {
 const execFileAsync = promisify(execFile);
 
 describe('Phase 1 — Official Snapshots, Non-Destructive Overlay & Scaffold Repair', () => {
-  it('ships valid manifests and complete files (including dotfiles and .gitkeep) for all 9 official stacks', async () => {
-    assert.equal(OFFICIAL_STACK_IDS.length, 9);
+  it('ships valid manifests and complete files (including dotfiles and .gitkeep) for all 10 official stacks', async () => {
+    assert.equal(OFFICIAL_STACK_IDS.length, 10);
 
     for (const id of OFFICIAL_STACK_IDS) {
       const manifest = await loadTemplateManifest(id);

@@ -962,6 +962,7 @@ async function detectImportedRepoTemplateId(repoDir: string): Promise<{
     if (pkg.includes('@nestjs/core')) templateId = 'nestjs-node';
     else if (pkg.includes('"next"')) templateId = 'nextjs-node';
     else if (pkg.includes('"vue"')) templateId = 'vue-vite';
+    else if (pkg.includes('"react-native"') || pkg.includes('"expo"')) templateId = 'react-native';
     else if (pkg.includes('"react"')) templateId = 'react-vite';
   }
   if (!templateId && ((await exists('requirements.txt')) || (await exists('pyproject.toml')))) {

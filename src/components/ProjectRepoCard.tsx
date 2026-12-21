@@ -38,6 +38,7 @@ const TEMPLATE_LABELS: Record<string, string> = {
   'react-vite': 'React 19.3 / Vite',
   'vue-vite': 'Vue 3.5 / Vite',
   'angular-spa': 'Angular 21',
+  'react-native': 'React Native 0.89 / Expo 58',
   'wordpress-hardened': 'WordPress 6.7',
   'postgres-redis': 'PostgreSQL + Redis',
 };

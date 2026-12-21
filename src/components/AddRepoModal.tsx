@@ -83,6 +83,7 @@ const SHORT_NAMES: Record<string, string> = {
   'react-vite': 'React',
   'vue-vite': 'Vue',
   'angular-spa': 'Angular',
+  'react-native': 'React Native',
 };
 
 const FALLBACK_SERVICES: ComponentCatalogItem[] = [

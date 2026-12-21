@@ -82,6 +82,39 @@ export function StackLogoSvg({ id, className = 'w-8 h-8' }: StackLogoSvgProps) {
         </svg>
       );
 
+    case 'react-native':
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+          <rect
+            x="5"
+            y="1.5"
+            width="14"
+            height="21"
+            rx="3"
+            fill="none"
+            stroke="#087EA4"
+            strokeWidth="1.6"
+            className="dark:stroke-[#61DAFB]"
+          />
+          <line
+            x1="10"
+            y1="19.5"
+            x2="14"
+            y2="19.5"
+            stroke="#087EA4"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            className="dark:stroke-[#61DAFB]"
+          />
+          <g fill="none" stroke="#0284C7" strokeWidth="0.95" className="dark:stroke-[#61DAFB]">
+            <ellipse cx="12" cy="11" rx="4.6" ry="1.9" />
+            <ellipse cx="12" cy="11" rx="4.6" ry="1.9" transform="rotate(60 12 11)" />
+            <ellipse cx="12" cy="11" rx="4.6" ry="1.9" transform="rotate(120 12 11)" />
+          </g>
+          <circle cx="12" cy="11" r="1.05" className="fill-[#0284C7] dark:fill-[#61DAFB]" />
+        </svg>
+      );
+
     case 'vue-vite':
       return (
         <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
