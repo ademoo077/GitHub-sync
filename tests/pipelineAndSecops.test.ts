@@ -476,6 +476,168 @@ describe('Phases 3, 4 & 6 — Modular Express App, RBAC, SecOps Gate & E2E Pipel
         buildFromDockerfile: true,
       });
       assert.match(composeYaml, /build:\s*\n\s*context:\s*\.\s*\n\s*dockerfile:\s*Dockerfile/);
+
+      if (item.id === 'laravel-php') {
+        const requiredLaravelFiles = [
+          '.editorconfig',
+          '.gitattributes',
+          '.env.example',
+          'composer.json',
+          'package.json',
+          'vite.config.js',
+          'pint.json',
+          'phpunit.xml',
+          'artisan',
+          'public/index.php',
+          'public/.htaccess',
+          'public/robots.txt',
+          'bootstrap/app.php',
+          'bootstrap/providers.php',
+          'bootstrap/cache/.gitignore',
+          'app/Console/Commands/AppHealthCommand.php',
+          'app/Services/AuditLogService.php',
+          'app/Policies/ServiceAuditLogPolicy.php',
+          'app/Http/Resources/AuditLogResource.php',
+          'app/Models/User.php',
+          'app/Models/ServiceAuditLog.php',
+          'app/Http/Controllers/Controller.php',
+          'app/Http/Controllers/HealthController.php',
+          'app/Http/Controllers/Api/AuditLogController.php',
+          'app/Http/Requests/AuditEntryRequest.php',
+          'app/Http/Middleware/SecurityHeadersMiddleware.php',
+          'app/Providers/AppServiceProvider.php',
+          'config/app.php',
+          'config/auth.php',
+          'config/broadcasting.php',
+          'config/cache.php',
+          'config/cors.php',
+          'config/database.php',
+          'config/filesystems.php',
+          'config/hashing.php',
+          'config/logging.php',
+          'config/mail.php',
+          'config/queue.php',
+          'config/sanctum.php',
+          'config/services.php',
+          'config/session.php',
+          'config/view.php',
+          'database/.gitignore',
+          'database/factories/UserFactory.php',
+          'database/migrations/0001_01_01_000000_create_users_table.php',
+          'database/migrations/0001_01_01_000001_create_cache_table.php',
+          'database/migrations/0001_01_01_000002_create_jobs_table.php',
+          'database/migrations/2026_01_01_000000_create_personal_access_tokens_table.php',
+          'database/migrations/2026_01_01_000001_create_service_audit_logs_table.php',
+          'database/seeders/DatabaseSeeder.php',
+          'lang/fr/auth.php',
+          'lang/fr/validation.php',
+          'lang/en/auth.php',
+          'lang/en/validation.php',
+          'resources/css/app.css',
+          'resources/js/app.js',
+          'resources/js/bootstrap.js',
+          'resources/views/welcome.blade.php',
+          'routes/web.php',
+          'routes/api.php',
+          'routes/console.php',
+          'routes/channels.php',
+          'storage/app/private/.gitignore',
+          'storage/app/public/.gitignore',
+          'storage/framework/cache/data/.gitignore',
+          'storage/framework/sessions/.gitignore',
+          'storage/framework/testing/.gitignore',
+          'storage/framework/views/.gitignore',
+          'storage/logs/.gitignore',
+          'tests/TestCase.php',
+          'tests/Unit/ExampleTest.php',
+          'tests/Feature/HealthTest.php',
+          'docker/nginx/default.conf',
+          'docs/LARAVEL_ENV_GUIDE.md',
+        ];
+        for (const rel of requiredLaravelFiles) {
+          assert.ok(createdFiles.includes(rel), `Laravel scaffold missing ${rel}`);
+        }
+
+        const envExample = await fs.readFile(path.join(projectDir, '.env.example'), 'utf-8');
+        const expectedExactEnv = `APP_NAME=Laravel
+APP_ENV=local
+APP_KEY=
+APP_DEBUG=true
+APP_URL=http://localhost
+
+APP_LOCALE=en
+APP_FALLBACK_LOCALE=en
+APP_FAKER_LOCALE=en_US
+
+APP_MAINTENANCE_DRIVER=file
+# APP_MAINTENANCE_STORE=database
+# PHP_CLI_SERVER_WORKERS=4
+
+BCRYPT_ROUNDS=12
+
+LOG_CHANNEL=stack
+LOG_STACK=single
+LOG_DEPRECATIONS_CHANNEL=null
+LOG_LEVEL=debug
+
+DB_CONNECTION=sqlite
+# DB_HOST=127.0.0.1
+# DB_PORT=3306
+# DB_DATABASE=laravel
+# DB_USERNAME=root
+# DB_PASSWORD=
+
+SESSION_DRIVER=database
+SESSION_LIFETIME=120
+SESSION_ENCRYPT=false
+SESSION_PATH=/
+SESSION_DOMAIN=null
+
+BROADCAST_CONNECTION=log
+FILESYSTEM_DISK=local
+QUEUE_CONNECTION=database
+
+CACHE_STORE=database
+# CACHE_PREFIX=
+
+MEMCACHED_HOST=127.0.0.1
+
+REDIS_CLIENT=phpredis
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=null
+REDIS_PORT=6379
+
+MAIL_MAILER=log
+MAIL_SCHEME=null
+MAIL_HOST=127.0.0.1
+MAIL_PORT=2525
+MAIL_USERNAME=null
+MAIL_PASSWORD=null
+MAIL_FROM_ADDRESS="hello@example.com"
+MAIL_FROM_NAME="\${APP_NAME}"
+
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+AWS_DEFAULT_REGION=us-east-1
+AWS_BUCKET=
+AWS_USE_PATH_STYLE_ENDPOINT=false
+
+VITE_APP_NAME="\${APP_NAME}"
+`;
+        assert.equal(envExample, expectedExactEnv, 'Laravel .env.example must match official template exactly');
+
+        const dbConfig = await fs.readFile(path.join(projectDir, 'config/database.php'), 'utf-8');
+        assert.match(dbConfig, /env\('DB_DATABASE'/);
+        assert.match(dbConfig, /env\('DB_USERNAME'/);
+        assert.match(dbConfig, /'sqlite'\s*=>/);
+        assert.match(dbConfig, /'pgsql'\s*=>/);
+        assert.match(dbConfig, /'mariadb'\s*=>/);
+        assert.match(dbConfig, /'redis'\s*=>/);
+
+        assert.match(composeYaml, /web:\s*\n\s*image:\s*nginx:1\.27-alpine/);
+        assert.match(composeYaml, /redis:\s*\n\s*image:\s*redis:8\.2-alpine/);
+        assert.match(composeYaml, /fastcgi|default\.conf/);
+      }
     }
   });
 

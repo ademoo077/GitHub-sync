@@ -117,6 +117,14 @@ export const enforceFrontendDevBoundary: express.RequestHandler = (req, res, nex
     return;
   }
 
+  // Components: frontend-dev may read non-secret metadata only; all mutations & credential reveals are blocked
+  if (fullPath.startsWith('/api/components') && method !== 'GET') {
+    res.status(403).json({
+      error: 'Accès aux identifiants et actions sur les composants réservé au Backend / SecOps.',
+    });
+    return;
+  }
+
   // Block all other deploy/pipeline/docker/vault/db-studio/backups/nodes/secops/cicd endpoints
   if (
     fullPath.startsWith('/api/deploy') ||
@@ -135,7 +143,9 @@ export const enforceFrontendDevBoundary: express.RequestHandler = (req, res, nex
     return;
   }
 
-  // Repos: allow read-only browsing (except GitHub credential endpoints)
+  // Repos: allow read-only browsing and kind-scoped actions checked inside route handlers
+  // (POST /api/repos, PATCH /api/repos/:id/project, POST /api/repos/:id/scaffold-repair, DELETE /api/repos/:id).
+  // Keep GitHub credential routes and all other repo mutations strictly blocked for frontend-dev.
   if (fullPath.startsWith('/api/repos')) {
     const isGithubCredRoute =
       fullPath.startsWith('/api/repos/github-status') ||
@@ -143,7 +153,18 @@ export const enforceFrontendDevBoundary: express.RequestHandler = (req, res, nex
       fullPath.startsWith('/api/repos/github-app') ||
       fullPath.startsWith('/api/repos/github-pat') ||
       fullPath.startsWith('/api/repos/github-org');
-    if (isGithubCredRoute || method !== 'GET') {
+    if (isGithubCredRoute) {
+      res.status(403).json({
+        error: 'Le rôle Développeur Frontend n’a pas accès à la configuration GitHub.',
+      });
+      return;
+    }
+    const isKindScopedMutation =
+      (method === 'POST' && (fullPath === '/api/repos' || fullPath === '/api/repos/create-stream')) ||
+      (method === 'PATCH' && /^\/api\/repos\/[^/]+\/project$/.test(fullPath)) ||
+      (method === 'POST' && /^\/api\/repos\/[^/]+\/scaffold-repair$/.test(fullPath)) ||
+      (method === 'DELETE' && /^\/api\/repos\/[^/]+$/.test(fullPath));
+    if (method !== 'GET' && !isKindScopedMutation) {
       res.status(403).json({
         error: 'Le rôle Développeur Frontend dispose d’un accès lecture seule sur les dépôts.',
       });

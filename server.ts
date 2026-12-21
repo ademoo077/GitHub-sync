@@ -30,7 +30,10 @@ import {
   requireAuth,
   requireSecOpsLead,
 } from './server/routes/middleware.ts';
+import { migrateReposToProjectsIfNeeded } from './server/projectService.ts';
+import { createComponentRouter } from './server/routes/componentRoutes.ts';
 import { createObservabilityRouter } from './server/routes/observabilityRoutes.ts';
+import { createProjectRouter } from './server/routes/projectRoutes.ts';
 import { startSlaProber } from './server/slaReportService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,6 +52,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   const startSchedulers = options.startSchedulers !== false;
 
   await initializeWorkspaces();
+  await migrateReposToProjectsIfNeeded();
   await initAuthSecurityState();
   if (startSchedulers) {
     startBackupScheduler();
@@ -198,6 +202,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   // Protect all operational API namespaces
   app.use(
     [
+      '/api/projects',
+      '/api/components',
       '/api/repos',
       '/api/logs',
       '/api/docker',
@@ -231,6 +237,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   app.use(
     [
       '/api/repos',
+      '/api/components',
       '/api/deploy',
       '/api/docker',
       '/api/vault',
@@ -245,6 +252,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   );
 
   // Modular API routers
+  app.use(createProjectRouter());
+  app.use(createComponentRouter());
   app.use(createGitGithubRouter());
   app.use(createDeployRouter());
   app.use(createInfraRouter());

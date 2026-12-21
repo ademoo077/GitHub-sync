@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, FileCode2, FilePlus2, FolderOpen, GitCompare, Save } from 'lucide-react';
+import { Check, Copy, FileCode2, FilePlus2, FolderOpen, GitCompare, Save, Wrench } from 'lucide-react';
 import { api } from '../api';
 import type { RepoFileEntry, RepoStatusDetail } from '../types';
+import { ScaffoldRepairModal } from './ScaffoldRepairModal';
 
 interface FilesAndDiffViewProps {
   detail: RepoStatusDetail;
@@ -17,6 +18,7 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
   const [newFileName, setNewFileName] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [repairOpen, setRepairOpen] = useState(false);
 
   const effectiveWsPath = detail.repo.workspacePath || `.git-sync-workspaces/${detail.repo.id}`;
   const fullWsPath = detail.repo.absoluteWorkspacePath || effectiveWsPath;
@@ -123,6 +125,14 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
           <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {detail.currentBranch} · {files.length} fichier{files.length > 1 ? 's' : ''}
           </span>
+          <button
+            type="button"
+            onClick={() => setRepairOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg border border-cyan-300 dark:border-cyan-800/80 bg-cyan-50/70 dark:bg-cyan-950/30 hover:bg-cyan-100/70 dark:hover:bg-cyan-900/40 text-cyan-800 dark:text-cyan-200 cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Réparer le scaffolding
+          </button>
           <button
             type="button"
             onClick={handleCopyWorkspace}
@@ -253,6 +263,18 @@ export function FilesAndDiffView({ detail, onRefreshStatus, onNotify }: FilesAnd
           })}
         </pre>
       </section>
+
+      <ScaffoldRepairModal
+        open={repairOpen}
+        repoId={detail.repo.id}
+        repoName={detail.repo.name}
+        initialTemplateId={detail.repo.templateId}
+        onClose={() => setRepairOpen(false)}
+        onNotify={(msg, isError) => {
+          onNotify(msg, isError);
+          if (!isError) void onRefreshStatus();
+        }}
+      />
     </div>
   );
 }

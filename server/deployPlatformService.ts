@@ -41,7 +41,13 @@ import {
   type ServerNode,
 } from './nodesAndStorageService.ts';
 import { addPlatform, removePlatform, validateExternalPlatformUrl } from './securityService.ts';
-import { scaffoldStackFiles } from './templates/stackScaffolder.ts';
+import { applyNonDestructiveStackAndOverlay } from './repositoryFactory.ts';
+import { buildTemplateEnvExample } from './templates/stackScaffolder.ts';
+import {
+  ensureMergedGitignore,
+  getPlatformGitignoreAdditions,
+  writeIfMissing,
+} from './templates/templateEngine.ts';
 import {
   getTemplateById,
   STACK_TEMPLATES,
@@ -235,7 +241,7 @@ export function buildComposeFile(opts: {
   const dbService =
     template.dbEngine === 'postgres'
       ? `  db:
-    image: postgres:18-alpine
+    image: postgres:18.7-alpine
     restart: unless-stopped
 ${hardenRuntime ? '    user: "70:70"\n    security_opt:\n      - no-new-privileges:true\n    cap_drop:\n      - ALL' : ''}
     environment:
@@ -243,7 +249,7 @@ ${hardenRuntime ? '    user: "70:70"\n    security_opt:\n      - no-new-privileg
       POSTGRES_USER: \${DB_USER:-app_user}
       POSTGRES_PASSWORD: \${DB_PASSWORD}
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - db_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \${DB_USER:-app_user} -d \${DB_NAME:-app_prod}"]
       interval: 15s
@@ -257,8 +263,8 @@ ${hardenRuntime ? '    user: "70:70"\n    security_opt:\n      - no-new-privileg
     restart: unless-stopped
 ${hardenRuntime ? '    security_opt:\n      - no-new-privileges:true\n    cap_drop:\n      - ALL' : ''}
     environment:
-      MARIADB_DATABASE: \${DB_NAME:-app_prod}
-      MARIADB_USER: \${DB_USER:-app_user}
+      MARIADB_DATABASE: \${DB_DATABASE:-\${DB_NAME:-app_prod}}
+      MARIADB_USER: \${DB_USERNAME:-\${DB_USER:-app_user}}
       MARIADB_PASSWORD: \${DB_PASSWORD}
       MARIADB_ROOT_PASSWORD: \${DB_ROOT_PASSWORD}
     volumes:
@@ -287,6 +293,47 @@ ${hardenRuntime ? '    security_opt:\n      - no-new-privileges:true\n    cap_dr
     : '';
 
   const isDbOnly = template.id === 'postgres-redis';
+  const isLaravel = template.id === 'laravel-php';
+  const laravelRedisService = isLaravel
+    ? `  redis:
+    image: redis:8.2-alpine
+    restart: unless-stopped
+${hardenBlock}
+    command: ["redis-server", "--requirepass", "\${REDIS_PASSWORD}", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \${REDIS_PASSWORD} ping | grep -q PONG"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+    networks:
+      - internal_net`
+    : '';
+
+  const laravelWebService = isLaravel
+    ? `  web:
+    image: nginx:1.27-alpine
+    container_name: ${slug}-web
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${hostPort}:${containerPort}"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./public:/var/www/html/public:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${containerPort}${healthPath} || exit 1"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+${traefikLabels ? traefikLabels + '\n' : ''}    networks:
+      - edge_net
+      - internal_net`
+    : '';
+
   const appBlock = isDbOnly
     ? `  redis:
     image: redis:8.2-alpine
@@ -295,6 +342,31 @@ ${hardenBlock}
     command: ["redis-server", "--requirepass", "\${REDIS_PASSWORD}", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "${cpuLimit}"
+          memory: ${memStr}
+    networks:
+      - internal_net`
+    : isLaravel
+    ? `  app:
+${opts.buildFromDockerfile ? `    build:\n      context: .\n      dockerfile: Dockerfile\n    image: ${slug}:latest` : `    image: ${template.runtimeImage}`}
+    container_name: ${slug}-app
+    restart: unless-stopped
+${hardenBlock}
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f php-fpm || exit 1"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
     deploy:
       resources:
         limits:
@@ -327,7 +399,9 @@ ${traefikLabels ? traefikLabels + '\n' : ''}    networks:
 
   return `services:
 ${appBlock}
+${laravelWebService ? '\n' + laravelWebService : ''}
 ${dbService ? '\n' + dbService : ''}
+${laravelRedisService ? '\n' + laravelRedisService : ''}
 ${socketProxy ? '\n' + socketProxy : ''}
 
 networks:
@@ -339,7 +413,7 @@ networks:
 
 volumes:
   db_data:
-${isDbOnly ? '  redis_data:\n' : ''}`;
+${isDbOnly || isLaravel ? '  redis_data:\n' : ''}`;
 }
 
 export function buildNginxConf(
@@ -861,188 +935,70 @@ export async function deployPlatform(input: {
       : allocateAvailableAppPort(targetNode.id, containerPort, latestDeps);
 
   const generatedFilesSet = new Set<string>();
-
-  // 2. Write Compose, Nginx, .gitignore, SECURITY.md & .env.example
-  const composePath = path.join(repoDir, 'docker-compose.yml');
-  const existingCompose = await fs.readFile(composePath, 'utf-8').catch(() => '');
   const hasDockerfile =
     input.sourceMode === 'template' ||
     (await fs
       .access(path.join(repoDir, 'Dockerfile'))
       .then(() => true)
       .catch(() => false));
-  if (!existingCompose || input.sourceMode === 'template') {
-    await fs.writeFile(
-      composePath,
-      buildComposeFile({
-        slug,
-        template,
-        domain,
-        proxyEngine,
-        cpuLimit,
-        memoryLimitMb,
-        hardenRuntime,
-        hostPort: allocatedHostPort,
-        containerPort,
-        healthPath,
-        buildFromDockerfile: hasDockerfile,
-      }),
-      'utf-8'
-    );
-    generatedFilesSet.add('docker-compose.yml');
-  }
 
-  if (proxyEngine === 'nginx') {
-    await fs.writeFile(
-      path.join(repoDir, 'nginx.conf'),
-      buildNginxConf(domain, allocatedHostPort, slug, 'blue'),
-      'utf-8'
-    );
-    generatedFilesSet.add('nginx.conf');
-  } else {
-    await fs.writeFile(
-      path.join(repoDir, 'traefik.dynamic.yml'),
-      buildTraefikDynamicYaml(domain, allocatedHostPort, slug, 'blue'),
-      'utf-8'
-    );
-    generatedFilesSet.add('traefik.dynamic.yml');
-  }
-
-  if (template.id !== 'postgres-redis') {
-    await fs.writeFile(
-      path.join(repoDir, 'docker-compose.green.yml'),
-      buildGreenOverrideCompose({
-        slug,
-        runtimeImage: template.runtimeImage,
-        port: allocatedHostPort,
-        containerPort,
-        healthPath,
-        cpuLimit,
-        memoryLimitMb,
-        hardenRuntime,
-      }),
-      'utf-8'
-    );
-    generatedFilesSet.add('docker-compose.green.yml');
-  }
-
-  // Generate stack-adapted GitHub Actions CI/CD + PR Preview workflow
-  const ciCdDir = path.join(repoDir, '.github', 'workflows');
-  const ciCdPath = path.join(ciCdDir, 'ci-cd.yml');
-  const existingCiCd = await fs.readFile(ciCdPath, 'utf-8').catch(() => '');
-  if (!existingCiCd || input.sourceMode === 'template') {
-    await fs.mkdir(ciCdDir, { recursive: true });
-    await fs.writeFile(
-      ciCdPath,
-      generateCiCdWorkflowYaml({
-        templateId: template.id,
-        slug,
-        domain,
-        port: containerPort,
-        healthPath,
-        proxyEngine,
-        branch: input.branch || repoDetail.currentBranch || 'main',
-        previewDomainBase: domain,
-      }),
-      'utf-8'
-    );
-    generatedFilesSet.add('.github/workflows/ci-cd.yml');
-  }
-
-  const dependabotPath = path.join(repoDir, '.github', 'dependabot.yml');
-  const existingDependabot = await fs.readFile(dependabotPath, 'utf-8').catch(() => '');
-  if (!existingDependabot || input.sourceMode === 'template') {
-    await fs.mkdir(path.dirname(dependabotPath), { recursive: true });
-    await fs.writeFile(dependabotPath, generateDependabotYaml(template.id), 'utf-8');
-    generatedFilesSet.add('.github/dependabot.yml');
-  }
-
-  const gitignorePath = path.join(repoDir, '.gitignore');
-  const currentIgnore = await fs.readFile(gitignorePath, 'utf-8').catch(() => '');
-  const ignoreSet = new Set(
-    currentIgnore
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-  );
-  for (const line of [
-    '.env',
-    '.env.*',
-    '!.env.example',
-    '*.pem',
-    '*.key',
-    'backups/',
-    'node_modules/',
-    'vendor/',
-    '.venv/',
-    'target/',
-  ]) {
-    ignoreSet.add(line);
-  }
-  await fs.writeFile(gitignorePath, Array.from(ignoreSet).join('\n') + '\n', 'utf-8');
-  generatedFilesSet.add('.gitignore');
-
-  await fs.writeFile(
-    path.join(repoDir, '.env.example'),
-    `APP_ENV=${environment}\nAPP_DOMAIN=${domain}\nPORT=${containerPort}\nHOST_PORT=${allocatedHostPort}\nDB_HOST=db\nDB_NAME=${slug.replace(/-/g, '_')}_db\nDB_USER=app_user\nDB_PASSWORD=changeme_in_vault\n${template.dbEngine === 'mysql' ? 'DB_ROOT_PASSWORD=changeme_root_in_vault\n' : ''}`,
-    'utf-8'
-  );
-  generatedFilesSet.add('.env.example');
-
-  await fs.writeFile(
-    path.join(repoDir, 'SECURITY.md'),
-    `# Politique de Sécurité — ${name}\n\nDéployé par la **Cellule Technique de Numérisation · Wilaya d'Alger**.\n- Conteneurs non-root, \`no-new-privileges:true\`, \`cap_drop: ALL\`\n- Secrets injectés au démarrage depuis le coffre chiffré AES-256-GCM\n- Sauvegardes automatiques avant chaque bascule Blue/Green\n`,
-    'utf-8'
-  );
-  generatedFilesSet.add('SECURITY.md');
+  const composeYaml = buildComposeFile({
+    slug,
+    template,
+    domain,
+    proxyEngine,
+    cpuLimit,
+    memoryLimitMb,
+    hardenRuntime,
+    hostPort: allocatedHostPort,
+    containerPort,
+    healthPath,
+    buildFromDockerfile: hasDockerfile,
+  });
+  const proxyConfigFilename: 'nginx.conf' | 'traefik.dynamic.yml' =
+    proxyEngine === 'nginx' ? 'nginx.conf' : 'traefik.dynamic.yml';
+  const proxyConfigContent =
+    proxyEngine === 'nginx'
+      ? buildNginxConf(domain, allocatedHostPort, slug, 'blue')
+      : buildTraefikDynamicYaml(domain, allocatedHostPort, slug, 'blue');
+  const greenComposeYaml =
+    template.id !== 'postgres-redis'
+      ? buildGreenOverrideCompose({
+          slug,
+          runtimeImage: template.runtimeImage,
+          port: allocatedHostPort,
+          containerPort,
+          healthPath,
+          cpuLimit,
+          memoryLimitMb,
+          hardenRuntime,
+        })
+      : undefined;
 
   let scaffoldFilesCount = 0;
   let depInstallStep: BlueGreenStep | null = null;
 
   if (input.sourceMode === 'template') {
-    await fs.writeFile(
-      path.join(repoDir, 'healthcheck-spec.json'),
-      JSON.stringify(
-        {
-          service: slug,
-          template: template.id,
-          port: containerPort,
-          hostPort: allocatedHostPort,
-          healthPath,
-          architectures: template.targetArchitectures,
-          blueGreen: true,
-        },
-        null,
-        2
-      ) + '\n',
-      'utf-8'
-    );
-    generatedFilesSet.add('healthcheck-spec.json');
-
-    const presetKey = template.id === 'nestjs-node' ? 'nestjs' : template.id;
-    await fs.writeFile(
-      path.join(repoDir, 'Dockerfile'),
-      getDockerfilePreset(presetKey),
-      'utf-8'
-    );
-    generatedFilesSet.add('Dockerfile');
-
-    await fs.writeFile(
-      path.join(repoDir, 'docker-bake.hcl'),
-      `group "default" {\n  targets = ["app"]\n}\n\ntarget "app" {\n  context    = "."\n  dockerfile = "Dockerfile"\n  platforms  = [${template.targetArchitectures.map((a) => `"${a}"`).join(', ')}]\n  tags       = ["${slug}:v1.0.0", "${slug}:latest"]\n}\n`,
-      'utf-8'
-    );
-    generatedFilesSet.add('docker-bake.hcl');
-
-    const createdFiles = await scaffoldStackFiles({
+    const overlayRes = await applyNonDestructiveStackAndOverlay({
       repoDir,
       name,
       slug,
       domain,
       template,
+      environment,
+      branch: input.branch || repoDetail.currentBranch || 'main',
+      proxyEngine,
+      containerPort,
+      hostPort: allocatedHostPort,
+      healthPath,
+      composeYaml,
+      greenComposeYaml,
+      proxyConfigFilename,
+      proxyConfigContent,
+      includeHealthcheckSpec: true,
     });
-    for (const f of createdFiles) generatedFilesSet.add(f);
-    scaffoldFilesCount = createdFiles.length;
+    for (const f of overlayRes.createdFiles) generatedFilesSet.add(f);
+    scaffoldFilesCount = overlayRes.scaffoldFilesCount;
 
     if (input.installDependencies) {
       const installRes = await tryInstallStackDependencies(repoDir, template.id);
@@ -1054,6 +1010,66 @@ export async function deployPlatform(input: {
           timestamp: new Date().toISOString(),
         };
       }
+    }
+  } else {
+    // Existing repo: strictly non-destructive platform overlay
+    if (await writeIfMissing(repoDir, 'docker-compose.yml', composeYaml)) {
+      generatedFilesSet.add('docker-compose.yml');
+    }
+    if (await writeIfMissing(repoDir, proxyConfigFilename, proxyConfigContent)) {
+      generatedFilesSet.add(proxyConfigFilename);
+    }
+    if (greenComposeYaml && (await writeIfMissing(repoDir, 'docker-compose.green.yml', greenComposeYaml))) {
+      generatedFilesSet.add('docker-compose.green.yml');
+    }
+    if (
+      await writeIfMissing(
+        repoDir,
+        '.github/workflows/ci-cd.yml',
+        generateCiCdWorkflowYaml({
+          templateId: template.id,
+          slug,
+          domain,
+          port: containerPort,
+          healthPath,
+          proxyEngine,
+          branch: input.branch || repoDetail.currentBranch || 'main',
+          previewDomainBase: domain,
+        })
+      )
+    ) {
+      generatedFilesSet.add('.github/workflows/ci-cd.yml');
+    }
+    if (await writeIfMissing(repoDir, '.github/dependabot.yml', generateDependabotYaml(template.id))) {
+      generatedFilesSet.add('.github/dependabot.yml');
+    }
+    await ensureMergedGitignore(repoDir, getPlatformGitignoreAdditions(template.id));
+    generatedFilesSet.add('.gitignore');
+    if (
+      await writeIfMissing(
+        repoDir,
+        '.env.example',
+        buildTemplateEnvExample({
+          name,
+          slug,
+          domain,
+          template,
+          environment,
+          containerPort,
+          hostPort: allocatedHostPort,
+        })
+      )
+    ) {
+      generatedFilesSet.add('.env.example');
+    }
+    if (
+      await writeIfMissing(
+        repoDir,
+        'SECURITY.md',
+        `# Politique de Sécurité — ${name}\n\nDéployé par la **Cellule Technique de Numérisation · Wilaya d'Alger**.\n- Conteneurs non-root, \`no-new-privileges:true\`, \`cap_drop: ALL\`\n- Secrets injectés au démarrage depuis le coffre chiffré AES-256-GCM\n- Sauvegardes automatiques avant chaque bascule Blue/Green\n`
+      )
+    ) {
+      generatedFilesSet.add('SECURITY.md');
     }
   }
 
@@ -1173,18 +1189,59 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
   const dbPass = crypto.randomBytes(16).toString('hex');
   const dbRootPass = crypto.randomBytes(16).toString('hex');
   const appSecret = crypto.randomBytes(24).toString('hex');
+  const dbName = `${slug.replace(/-/g, '_')}_db`;
   await setVaultEntry(repoId, environment, 'APP_ENV', environment);
   await setVaultEntry(repoId, environment, 'APP_DOMAIN', domain);
   await setVaultEntry(repoId, environment, 'PORT', String(containerPort));
   await setVaultEntry(repoId, environment, 'HOST_PORT', String(allocatedHostPort));
   await setVaultEntry(repoId, environment, 'DB_HOST', 'db');
-  await setVaultEntry(repoId, environment, 'DB_NAME', `${slug.replace(/-/g, '_')}_db`);
+  await setVaultEntry(repoId, environment, 'DB_NAME', dbName);
   await setVaultEntry(repoId, environment, 'DB_USER', 'app_user');
   await setVaultEntry(repoId, environment, 'DB_PASSWORD', dbPass);
   if (template.dbEngine === 'mysql') {
     await setVaultEntry(repoId, environment, 'DB_ROOT_PASSWORD', dbRootPass);
   }
   await setVaultEntry(repoId, environment, 'APP_SECRET', appSecret);
+  if (template.id === 'laravel-php') {
+    const isProd = environment === 'production' || environment === 'staging';
+    const laravelAppKey = `base64:${crypto.randomBytes(32).toString('base64')}`;
+    const redisPass = crypto.randomBytes(16).toString('hex');
+    await setVaultEntry(repoId, environment, 'APP_NAME', name);
+    await setVaultEntry(repoId, environment, 'APP_KEY', laravelAppKey);
+    await setVaultEntry(repoId, environment, 'APP_DEBUG', isProd ? 'false' : 'true');
+    await setVaultEntry(repoId, environment, 'APP_TIMEZONE', 'Africa/Algiers');
+    await setVaultEntry(
+      repoId,
+      environment,
+      'APP_URL',
+      isProd ? `https://${domain}` : `http://localhost:${allocatedHostPort}`
+    );
+    await setVaultEntry(repoId, environment, 'APP_LOCALE', 'fr');
+    await setVaultEntry(repoId, environment, 'APP_FALLBACK_LOCALE', 'en');
+    await setVaultEntry(repoId, environment, 'APP_FAKER_LOCALE', 'fr_FR');
+    await setVaultEntry(repoId, environment, 'LOG_CHANNEL', 'stack');
+    await setVaultEntry(repoId, environment, 'LOG_STACK', 'single');
+    await setVaultEntry(repoId, environment, 'LOG_LEVEL', isProd ? 'info' : 'debug');
+    await setVaultEntry(repoId, environment, 'DB_CONNECTION', 'mysql');
+    await setVaultEntry(repoId, environment, 'DB_PORT', '3306');
+    await setVaultEntry(repoId, environment, 'DB_DATABASE', dbName);
+    await setVaultEntry(repoId, environment, 'DB_USERNAME', 'app_user');
+    await setVaultEntry(repoId, environment, 'SESSION_DRIVER', 'redis');
+    await setVaultEntry(repoId, environment, 'SESSION_LIFETIME', '120');
+    await setVaultEntry(repoId, environment, 'SESSION_ENCRYPT', isProd ? 'true' : 'false');
+    await setVaultEntry(repoId, environment, 'BROADCAST_CONNECTION', 'log');
+    await setVaultEntry(repoId, environment, 'FILESYSTEM_DISK', 'local');
+    await setVaultEntry(repoId, environment, 'QUEUE_CONNECTION', 'redis');
+    await setVaultEntry(repoId, environment, 'CACHE_STORE', 'redis');
+    await setVaultEntry(repoId, environment, 'REDIS_CLIENT', 'predis');
+    await setVaultEntry(repoId, environment, 'REDIS_HOST', 'redis');
+    await setVaultEntry(repoId, environment, 'REDIS_PORT', '6379');
+    await setVaultEntry(repoId, environment, 'REDIS_PASSWORD', redisPass);
+    await setVaultEntry(repoId, environment, 'MAIL_MAILER', 'log');
+    await setVaultEntry(repoId, environment, 'MAIL_FROM_ADDRESS', `noreply@${domain}`);
+    await setVaultEntry(repoId, environment, 'MAIL_FROM_NAME', name);
+    await setVaultEntry(repoId, environment, 'VITE_APP_NAME', name);
+  }
   if (template.id === 'postgres-redis') {
     await setVaultEntry(repoId, environment, 'REDIS_PASSWORD', crypto.randomBytes(16).toString('hex'));
   }

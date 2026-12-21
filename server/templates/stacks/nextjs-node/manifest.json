@@ -1,0 +1,40 @@
+{
+  "id": "nextjs-node",
+  "name": "Next.js 16.5 / React 19.3",
+  "kind": "frontend",
+  "source": "create-next-app",
+  "version": "16.5.3",
+  "dockerImage": "node:26.15.1-alpine",
+  "generatorCommand": "npx --yes create-next-app@16.5.3 app --ts --tailwind --eslint --app --src-dir --import-alias \"@/*\" --use-npm --disable-git --skip-install",
+  "generatedAt": "2026-12-21T09:02:34.415Z",
+  "generationMode": "offline-snapshot",
+  "needsDockerRefresh": true,
+  "excludedPatterns": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "target",
+    "dist",
+    ".next",
+    ".angular",
+    ".env",
+    "manifest.json"
+  ],
+  "files": [
+    ".env.example",
+    ".gitignore",
+    "next.config.ts",
+    "package.json",
+    "postcss.config.mjs",
+    "public/.gitkeep",
+    "src/app/api/health/route.ts",
+    "src/app/globals.css",
+    "src/app/layout.tsx",
+    "src/app/page.tsx",
+    "test/health.test.mjs",
+    "tsconfig.json"
+  ]
+}

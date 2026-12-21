@@ -9,7 +9,9 @@
     "build": "vite build",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "verify:lan": "node scripts/verify-lan-ready.mjs"
+    "verify:lan": "node scripts/verify-lan-ready.mjs",
+    "templates:refresh": "tsx scripts/refresh-templates.ts",
+    "templates:smoke": "tsx scripts/smoke-test-templates.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -1,0 +1,38 @@
+{
+  "id": "java-springboot",
+  "name": "Java 25 LTS / Spring Boot 4.2.1",
+  "kind": "backend",
+  "source": "Spring Initializr (start.spring.io)",
+  "version": "4.2.1",
+  "dockerImage": "eclipse-temurin:25.0.1-jdk-alpine",
+  "generatorCommand": "curl -fsSL \"https://start.spring.io/starter.zip?type=maven-project&language=java&bootVersion=4.2.1&javaVersion=25&groupId=dz.wilaya&artifactId=app&dependencies=web,actuator,validation\" -o /tmp/app.zip && unzip -q /tmp/app.zip -d /out",
+  "generatedAt": "2026-12-21T09:02:34.397Z",
+  "generationMode": "offline-snapshot",
+  "needsDockerRefresh": true,
+  "excludedPatterns": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "target",
+    "dist",
+    ".next",
+    ".angular",
+    ".env",
+    "manifest.json"
+  ],
+  "files": [
+    ".env.example",
+    ".gitattributes",
+    ".gitignore",
+    "pom.xml",
+    "src/main/java/dz/wilaya/service/Application.java",
+    "src/main/resources/application.yml",
+    "src/main/resources/db/migration/V1__init.sql",
+    "src/main/resources/static/.gitkeep",
+    "src/main/resources/templates/.gitkeep",
+    "src/test/java/dz/wilaya/service/ApplicationTests.java"
+  ]
+}

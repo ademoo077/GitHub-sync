@@ -5,9 +5,13 @@ dist/
 .git-sync-workspaces/
 data-workspaces/
 .env.*
+!.env.example
 *.pem
 *.key
 secrets/
 uploads/
 logs/
+!server/templates/stacks/**/logs/
+!server/templates/stacks/**/logs/**
 certs/
+

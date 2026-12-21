@@ -20,6 +20,7 @@ import {
   setEncryptedRepoToken,
 } from './githubAuthStore.ts';
 import {
+  applyRepoBranchProtection,
   clearGithubAppTokenCache,
   configureAndVerifyGithubApp,
   GithubApiError,
@@ -28,8 +29,12 @@ import {
   githubRequest,
   resolveGithubCredential,
   sanitizeSecretText,
+  setGithubDefaultBranch,
   verifyGithubCapabilities,
 } from './githubClient.ts';
+import type { RepoCreationProgressEvent } from './repoQuickstartService.ts';
+import { scaffoldStackFiles } from './templates/stackScaffolder.ts';
+import { getTemplateById, getTemplateKind } from './templates/stackTemplates.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -62,6 +67,21 @@ export interface SyncPolicy {
   linkedContainers: string[];
 }
 
+export interface BranchSetupState {
+  defaultBranch: string;
+  prodBranch: string;
+  stagingBranch: string;
+  hasMain: boolean;
+  hasDevelop: boolean;
+  mainPushed: boolean;
+  developPushed: boolean;
+  defaultBranchSet: boolean;
+  mainProtected: boolean;
+  pendingSteps: Array<'push_main' | 'push_develop' | 'set_default_branch' | 'protect_main'>;
+  warnings: string[];
+  updatedAt: string;
+}
+
 export interface ManagedRepo {
   id: string;
   name: string;
@@ -71,6 +91,10 @@ export interface ManagedRepo {
   branch: string;
   isSandbox: boolean;
   bareRemotePath?: string;
+  templateId?: string;
+  projectId?: string;
+  kind?: 'backend' | 'frontend';
+  branchSetup?: BranchSetupState;
   policy: SyncPolicy;
   createdAt: string;
   lastSyncAt: string | null;
@@ -337,7 +361,7 @@ export async function initializeWorkspaces(): Promise<void> {
       - backend-net
 
   postgres-db:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine
     container_name: postgres-primary
     ports:
       - "5432:5432"
@@ -418,7 +442,7 @@ networks:
       - backend-net
 
   postgres-db:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine
     container_name: postgres-primary
     ports:
       - "5432:5432"
@@ -643,6 +667,10 @@ export async function getRepoStatus(id: string): Promise<RepoStatusDetail> {
       githubOwnerRepo: repo.githubOwnerRepo,
       branch: parsed.branch || repo.branch,
       isSandbox: repo.isSandbox,
+      templateId: repo.templateId,
+      projectId: repo.projectId,
+      kind: repo.kind,
+      branchSetup: repo.branchSetup,
       policy: repo.policy,
       createdAt: repo.createdAt,
       lastSyncAt: repo.lastSyncAt,
@@ -672,6 +700,26 @@ export async function listReposWithStatus(): Promise<RepoStatusDetail[]> {
 }
 
 const SAFE_GITHUB_SLUG_REGEX = /^[a-zA-Z0-9._-]{1,100}$/;
+
+/**
+ * Returns non-sensitive defaults needed by the 2-field developer creation form.
+ * Never exposes tokens, credentials, usernames, scopes, or capability details.
+ */
+export async function getSafeRepoCreationDefaults(): Promise<{
+  githubReady: boolean;
+  defaultOrg: string | null;
+}> {
+  const [appSecrets, storedGlobalPat, defaultOrg] = await Promise.all([
+    getGithubAppSecrets(),
+    getGlobalPat(),
+    getDefaultOrg(),
+  ]);
+  const envToken = process.env.GITHUB_TOKEN?.trim();
+  return {
+    githubReady: Boolean(appSecrets || storedGlobalPat || envToken),
+    defaultOrg: defaultOrg || null,
+  };
+}
 
 export async function getGithubConfigStatus(): Promise<{
   envTokenConfigured: boolean;
@@ -935,10 +983,23 @@ export async function addRepo(input: {
   description?: string;
   privateRepo?: boolean;
   org?: string;
+  templateId?: string;
+  projectId?: string;
+  kind?: 'backend' | 'frontend';
+  domain?: string;
   skipInitialPush?: boolean;
+  onProgress?: (event: RepoCreationProgressEvent) => void;
 }): Promise<RepoStatusDetail> {
+  const emit = (event: RepoCreationProgressEvent) => {
+    try {
+      input.onProgress?.(event);
+    } catch {
+      // Never let progress listener errors abort repository creation
+    }
+  };
   await initializeWorkspaces();
   const repos = await readRegistry();
+  const targetProjectId = input.projectId?.trim() || 'proj-default';
   const id = `repo-${crypto.randomBytes(4).toString('hex')}`;
   const workDir = path.join(getWorkspacesRoot(), id);
   const start = Date.now();
@@ -995,6 +1056,8 @@ export async function addRepo(input: {
       githubOwnerRepo: ownerRepo,
       branch: detectedBranch,
       isSandbox: false,
+      projectId: targetProjectId,
+      kind: input.kind === 'frontend' ? 'frontend' : 'backend',
       policy: defaultPolicy(),
       createdAt: new Date().toISOString(),
       lastSyncAt: new Date().toISOString(),
@@ -1015,9 +1078,16 @@ export async function addRepo(input: {
   }
 
   if (input.mode === 'github-create') {
-    const targetBranch = input.branch?.trim() ? assertSafeRef(input.branch) : 'main';
+    const prodBranch = 'main';
+    const stagingBranch = 'develop';
     const token = input.token?.trim() || (await getEffectiveToken(id));
     const desiredSlug = (input.githubRepoName || input.name || id).trim();
+    emit({
+      step: 'github_repo',
+      status: 'running',
+      label: 'Création du dépôt privé sur GitHub',
+      detail: input.org ? `Organisation : ${input.org}` : 'Organisation / compte par défaut',
+    });
     const ghRepo = await createGithubRepository({
       repoName: desiredSlug,
       description: input.description,
@@ -1025,35 +1095,207 @@ export async function addRepo(input: {
       org: input.org,
       token,
     });
+    emit({
+      step: 'github_repo',
+      status: 'completed',
+      label: 'Dépôt GitHub créé',
+      detail: ghRepo.fullName,
+    });
 
     if (input.token?.trim()) {
       await setEncryptedRepoToken(id, input.token.trim());
     }
 
+    const selectedTemplate = input.templateId?.trim() ? getTemplateById(input.templateId.trim()) : null;
+    const branchSetup: BranchSetupState = {
+      defaultBranch: stagingBranch,
+      prodBranch,
+      stagingBranch,
+      hasMain: false,
+      hasDevelop: false,
+      mainPushed: false,
+      developPushed: false,
+      defaultBranchSet: false,
+      mainProtected: false,
+      pendingSteps: ['push_main', 'push_develop', 'set_default_branch', 'protect_main'],
+      warnings: [],
+      updatedAt: new Date().toISOString(),
+    };
+
     try {
       await fs.mkdir(workDir, { recursive: true });
-      await runGit(workDir, ['init', '-b', targetBranch]);
+      await runGit(workDir, ['init', '-b', prodBranch]);
       await ensureGitIdentity(workDir);
-      await fs.writeFile(
-        path.join(workDir, 'README.md'),
-        `# ${input.name?.trim() || ghRepo.fullName}\n\nDépôt créé automatiquement et géré par **SecOps & Git Sync**.\n`,
-        'utf-8'
-      );
-      await fs.writeFile(
-        path.join(workDir, '.gitignore'),
-        `node_modules/\nvendor/\n.venv/\n.env\n.env.*\n!.env.example\n`,
-        'utf-8'
-      );
+      emit({
+        step: 'scaffold',
+        status: 'running',
+        label: selectedTemplate ? `Préparation du modèle ${selectedTemplate.name}` : 'Initialisation des fichiers',
+      });
+      if (selectedTemplate) {
+        const slug =
+          desiredSlug
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32) || id;
+        await scaffoldStackFiles({
+          repoDir: workDir,
+          name: input.name?.trim() || ghRepo.fullName,
+          slug,
+          domain: input.domain?.trim() || 'localhost',
+          template: selectedTemplate,
+          environment: 'local',
+          hostPort: selectedTemplate.defaultPort,
+        });
+      } else {
+        await fs.writeFile(
+          path.join(workDir, 'README.md'),
+          `# ${input.name?.trim() || ghRepo.fullName}\n\nDépôt créé automatiquement et géré par **SecOps & Git Sync**.\n`,
+          'utf-8'
+        );
+        await fs.writeFile(
+          path.join(workDir, '.gitignore'),
+          `node_modules/\nvendor/\n.venv/\n.env\n.env.*\n!.env.example\n`,
+          'utf-8'
+        );
+      }
+      emit({
+        step: 'scaffold',
+        status: 'completed',
+        label: selectedTemplate ? `Modèle ${selectedTemplate.name} prêt` : 'Fichiers initiaux créés',
+      });
       await runGit(workDir, ['remote', 'add', 'origin', ghRepo.cloneUrl]);
 
       if (!input.skipInitialPush) {
+        emit({
+          step: 'branches',
+          status: 'running',
+          label: 'Création des branches main et develop',
+        });
         await runGit(workDir, ['add', '-A']);
-        await runGit(workDir, ['commit', '-m', 'chore: initialisation dépôt sur GitHub']);
-        await runGit(workDir, ['push', '-u', 'origin', targetBranch], token);
+        await runGit(workDir, [
+          'commit',
+          '-m',
+          selectedTemplate
+            ? `feat(init): scaffolding ${selectedTemplate.name}`
+            : 'chore: initialisation dépôt sur GitHub',
+        ]);
+        branchSetup.hasMain = true;
+        // Create develop at the exact same initial commit and make it the active branch
+        await runGit(workDir, ['checkout', '-b', stagingBranch]);
+        branchSetup.hasDevelop = true;
+        emit({
+          step: 'branches',
+          status: 'completed',
+          label: 'Branches main et develop créées',
+          detail: 'Alignées sur le commit initial',
+        });
+
+        emit({
+          step: 'push_and_protect',
+          status: 'running',
+          label: 'Publication et protection sur GitHub',
+        });
+        try {
+          await runGit(workDir, ['push', '-u', 'origin', prodBranch], token);
+          branchSetup.mainPushed = true;
+        } catch (err) {
+          branchSetup.warnings.push(
+            `Push "${prodBranch}" différé : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur git')}`
+          );
+        }
+
+        if (branchSetup.mainPushed) {
+          try {
+            await runGit(workDir, ['push', '-u', 'origin', stagingBranch], token);
+            branchSetup.developPushed = true;
+          } catch (err) {
+            branchSetup.warnings.push(
+              `Push "${stagingBranch}" différé : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur git')}`
+            );
+          }
+        }
+
+        if (branchSetup.developPushed && token) {
+          try {
+            const defRes = await setGithubDefaultBranch({
+              ownerRepo: ghRepo.fullName,
+              branch: stagingBranch,
+              token,
+            });
+            branchSetup.defaultBranchSet = defRes.applied;
+            if (defRes.warning) branchSetup.warnings.push(defRes.warning);
+          } catch (err) {
+            branchSetup.warnings.push(
+              `Branche par défaut non définie : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur GitHub')}`
+            );
+          }
+        }
+
+        if (branchSetup.mainPushed && token) {
+          try {
+            const protRes = await applyRepoBranchProtection({
+              ownerRepo: ghRepo.fullName,
+              branch: prodBranch,
+              requiredChecks: ['qualite-et-tests'],
+              token,
+            });
+            branchSetup.mainProtected = protRes.applied;
+            if (protRes.warning) branchSetup.warnings.push(protRes.warning);
+          } catch (err) {
+            branchSetup.warnings.push(
+              `Protection "${prodBranch}" non appliquée : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur GitHub')}`
+            );
+          }
+        }
+
+        branchSetup.pendingSteps = [];
+        if (!branchSetup.mainPushed) branchSetup.pendingSteps.push('push_main');
+        if (!branchSetup.developPushed) branchSetup.pendingSteps.push('push_develop');
+        if (!branchSetup.defaultBranchSet) branchSetup.pendingSteps.push('set_default_branch');
+        if (!branchSetup.mainProtected) branchSetup.pendingSteps.push('protect_main');
+        branchSetup.updatedAt = new Date().toISOString();
+
+        emit({
+          step: 'push_and_protect',
+          status: branchSetup.warnings.length > 0 ? 'warning' : 'completed',
+          label:
+            branchSetup.warnings.length > 0
+              ? 'Publié avec avertissements'
+              : 'Publication et protection terminées',
+          detail:
+            branchSetup.warnings.length > 0
+              ? branchSetup.warnings.join(' · ')
+              : `Branche par défaut : ${stagingBranch} · ${prodBranch} protégée`,
+        });
       }
     } catch (err) {
-      await deleteEncryptedRepoToken(id).catch(() => {});
-      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      // Preserve workspace if the GitHub repo was already created (never delete silently)
+      branchSetup.warnings.push(
+        `Initialisation interrompue : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur')}`
+      );
+      branchSetup.updatedAt = new Date().toISOString();
+      const partialRepo: ManagedRepo = {
+        id,
+        name: (input.name || ghRepo.fullName).trim(),
+        localPath: workDir,
+        remoteUrl: ghRepo.cloneUrl,
+        githubOwnerRepo: ghRepo.fullName,
+        branch: branchSetup.hasDevelop ? stagingBranch : prodBranch,
+        isSandbox: false,
+        templateId: selectedTemplate?.id,
+        projectId: targetProjectId,
+        kind: selectedTemplate
+          ? getTemplateKind(selectedTemplate.id)
+          : input.kind === 'frontend'
+            ? 'frontend'
+            : 'backend',
+        branchSetup,
+        policy: defaultPolicy(),
+        createdAt: new Date().toISOString(),
+        lastSyncAt: null,
+      };
+      await writeRegistry([...repos, partialRepo]);
       throw err;
     }
 
@@ -1064,8 +1306,16 @@ export async function addRepo(input: {
       localPath: workDir,
       remoteUrl: ghRepo.cloneUrl,
       githubOwnerRepo: ghRepo.fullName,
-      branch: targetBranch,
+      branch: stagingBranch,
       isSandbox: false,
+      templateId: selectedTemplate?.id,
+      projectId: targetProjectId,
+      kind: selectedTemplate
+        ? getTemplateKind(selectedTemplate.id)
+        : input.kind === 'frontend'
+          ? 'frontend'
+          : 'backend',
+      branchSetup,
       policy: defaultPolicy(),
       createdAt: new Date().toISOString(),
       lastSyncAt: new Date().toISOString(),
@@ -1076,9 +1326,9 @@ export async function addRepo(input: {
       repoId: id,
       repoName: displayName,
       direction: 'server-to-github',
-      status: 'success',
+      status: branchSetup.warnings.length > 0 ? 'info' : 'success',
       summary: `Dépôt GitHub créé (${ghRepo.fullName})`,
-      details: `${input.privateRepo !== false ? 'Privé' : 'Public'} · Branche ${targetBranch}`,
+      details: `${input.privateRepo !== false ? 'Privé' : 'Public'} · Branches ${prodBranch} + ${stagingBranch} (défaut)${branchSetup.warnings.length > 0 ? ` · ${branchSetup.warnings.length} avertissement(s)` : ''}`,
       durationMs: Date.now() - start,
     });
 
@@ -1086,6 +1336,11 @@ export async function addRepo(input: {
   }
 
   // Sandbox mode
+  emit({
+    step: 'github_repo',
+    status: 'running',
+    label: 'Initialisation du dépôt local',
+  });
   const slug = (input.name || id).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32) || id;
   const bareDir = path.join(getRemotesRoot(), `${slug}-${crypto.randomBytes(2).toString('hex')}.git`);
   await fs.mkdir(bareDir, { recursive: true });
@@ -1094,16 +1349,65 @@ export async function addRepo(input: {
   await fs.mkdir(workDir, { recursive: true });
   await runGit(workDir, ['init', '-b', 'main']);
   await ensureGitIdentity(workDir);
-  await fs.writeFile(
-    path.join(workDir, 'README.md'),
-    `# ${input.name || 'Nouveau Projet Serveur'}\n\nInitialisé pour la synchronisation bidirectionnelle.\n`,
-    'utf-8'
+  emit({
+    step: 'github_repo',
+    status: 'completed',
+    label: 'Dépôt local initialisé',
+    detail: `Mode sandbox (${slug})`,
+  });
+
+  const sandboxTemplate = input.templateId?.trim() ? getTemplateById(input.templateId.trim()) : null;
+  emit({
+    step: 'scaffold',
+    status: 'running',
+    label: sandboxTemplate ? `Préparation du modèle ${sandboxTemplate.name}` : 'Création des fichiers de base',
+  });
+  if (sandboxTemplate) {
+    await scaffoldStackFiles({
+      repoDir: workDir,
+      name: input.name?.trim() || `Projet ${slug}`,
+      slug,
+      domain: input.domain?.trim() || 'localhost',
+      template: sandboxTemplate,
+      environment: 'local',
+      hostPort: sandboxTemplate.defaultPort,
+    });
+  } else {
+    await fs.writeFile(
+      path.join(workDir, 'README.md'),
+      `# ${input.name || 'Nouveau Projet Serveur'}\n\nInitialisé pour la synchronisation bidirectionnelle.\n`,
+      'utf-8'
+    );
+    await fs.writeFile(path.join(workDir, '.gitignore'), `node_modules/\nvendor/\n.env\n`, 'utf-8');
+  }
+  emit({
+    step: 'scaffold',
+    status: 'completed',
+    label: sandboxTemplate ? `Modèle ${sandboxTemplate.name} prêt` : 'Fichiers initiaux créés',
+  });
+
+  emit({
+    step: 'branches',
+    status: 'running',
+    label: 'Création des branches main et develop',
+  });
+  await runGit(workDir, ['add', '-A']);
+  await runGit(
+    workDir,
+    ['commit', '-m', sandboxTemplate ? `feat(init): scaffolding ${sandboxTemplate.name}` : 'chore: dépôt initial']
   );
-  await fs.writeFile(path.join(workDir, '.gitignore'), `node_modules/\nvendor/\n.env\n`, 'utf-8');
-  await runGit(workDir, ['add', '.']);
-  await runGit(workDir, ['commit', '-m', 'chore: dépôt initial']);
+  // Create develop branch at the exact same initial commit as main and set as default
+  await runGit(workDir, ['checkout', '-b', 'develop']);
   await runGit(workDir, ['remote', 'add', 'origin', bareDir]);
   await runGit(workDir, ['push', '-u', 'origin', 'main']);
+  await runGit(workDir, ['push', '-u', 'origin', 'develop']);
+  await runGit(bareDir, ['symbolic-ref', 'HEAD', 'refs/heads/develop']).catch(() => {});
+  emit({
+    step: 'branches',
+    status: 'completed',
+    label: 'Branches main et develop créées',
+    detail: 'develop définie par défaut',
+  });
 
   const created: ManagedRepo = {
     id,
@@ -1111,9 +1415,30 @@ export async function addRepo(input: {
     localPath: workDir,
     remoteUrl: bareDir,
     githubOwnerRepo: null,
-    branch: 'main',
+    branch: 'develop',
     isSandbox: true,
     bareRemotePath: bareDir,
+    templateId: sandboxTemplate?.id,
+    projectId: targetProjectId,
+    kind: sandboxTemplate
+      ? getTemplateKind(sandboxTemplate.id)
+      : input.kind === 'frontend'
+        ? 'frontend'
+        : 'backend',
+    branchSetup: {
+      defaultBranch: 'develop',
+      prodBranch: 'main',
+      stagingBranch: 'develop',
+      hasMain: true,
+      hasDevelop: true,
+      mainPushed: true,
+      developPushed: true,
+      defaultBranchSet: true,
+      mainProtected: false,
+      pendingSteps: [],
+      warnings: [],
+      updatedAt: new Date().toISOString(),
+    },
     policy: defaultPolicy(),
     createdAt: new Date().toISOString(),
     lastSyncAt: new Date().toISOString(),
@@ -1126,7 +1451,7 @@ export async function addRepo(input: {
     direction: 'bidirectional',
     status: 'info',
     summary: 'Nouveau sandbox serveur créé',
-    details: 'Dépôt local et distant initialisés sur branche main.',
+    details: 'Branches main (prod) et develop (staging, défaut) initialisées sur le même commit.',
     durationMs: Date.now() - start,
   });
 
@@ -1889,6 +2214,141 @@ export async function bindManagedRepoGithubRemote(
 
 export function recordExternalSyncLog(entry: Omit<SyncLogEntry, 'id' | 'timestamp'>): SyncLogEntry {
   return addLog(entry);
+}
+
+export async function completeBranchSetup(id: string): Promise<RepoStatusDetail> {
+  const repo = await getRepoOrThrow(id);
+  const token = await getEffectiveToken(id);
+  const prodBranch = 'main';
+  const stagingBranch = 'develop';
+
+  const setup: BranchSetupState = repo.branchSetup
+    ? { ...repo.branchSetup, warnings: [] }
+    : {
+        defaultBranch: stagingBranch,
+        prodBranch,
+        stagingBranch,
+        hasMain: false,
+        hasDevelop: false,
+        mainPushed: false,
+        developPushed: false,
+        defaultBranchSet: false,
+        mainProtected: false,
+        pendingSteps: ['push_main', 'push_develop', 'set_default_branch', 'protect_main'],
+        warnings: [],
+        updatedAt: new Date().toISOString(),
+      };
+
+  // Ensure both branches exist locally from the same initial commit if missing
+  const { stdout: branchesOut } = await runGit(repo.localPath, ['branch', '--format=%(refname:short)']);
+  const localBranches = new Set(
+    branchesOut
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+  );
+  setup.hasMain = localBranches.has(prodBranch);
+  setup.hasDevelop = localBranches.has(stagingBranch);
+
+  if (setup.hasMain && !setup.hasDevelop) {
+    await runGit(repo.localPath, ['branch', stagingBranch, prodBranch]);
+    setup.hasDevelop = true;
+  } else if (setup.hasDevelop && !setup.hasMain) {
+    await runGit(repo.localPath, ['branch', prodBranch, stagingBranch]);
+    setup.hasMain = true;
+  }
+
+  if (setup.hasMain && !setup.mainPushed) {
+    try {
+      await runGit(repo.localPath, ['push', '-u', 'origin', prodBranch], token);
+      setup.mainPushed = true;
+    } catch (err) {
+      setup.warnings.push(
+        `Push "${prodBranch}" échoué : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur git')}`
+      );
+    }
+  }
+
+  if (setup.hasDevelop && !setup.developPushed) {
+    try {
+      await runGit(repo.localPath, ['push', '-u', 'origin', stagingBranch], token);
+      setup.developPushed = true;
+    } catch (err) {
+      setup.warnings.push(
+        `Push "${stagingBranch}" échoué : ${sanitizeSecretText(err instanceof Error ? err.message : 'erreur git')}`
+      );
+    }
+  }
+
+  if (repo.githubOwnerRepo && token) {
+    if (setup.developPushed && !setup.defaultBranchSet) {
+      const defRes = await setGithubDefaultBranch({
+        ownerRepo: repo.githubOwnerRepo,
+        branch: stagingBranch,
+        token,
+      });
+      setup.defaultBranchSet = defRes.applied;
+      if (defRes.warning) setup.warnings.push(defRes.warning);
+    }
+
+    if (setup.mainPushed && !setup.mainProtected) {
+      const protRes = await applyRepoBranchProtection({
+        ownerRepo: repo.githubOwnerRepo,
+        branch: prodBranch,
+        requiredChecks: ['qualite-et-tests'],
+        token,
+      });
+      setup.mainProtected = protRes.applied;
+      if (protRes.warning) setup.warnings.push(protRes.warning);
+    }
+  } else if (repo.isSandbox && repo.bareRemotePath) {
+    if (setup.developPushed) {
+      await runGit(repo.bareRemotePath, ['symbolic-ref', 'HEAD', `refs/heads/${stagingBranch}`]).catch(
+        () => {}
+      );
+      setup.defaultBranchSet = true;
+    }
+  }
+
+  setup.pendingSteps = [];
+  if (!setup.mainPushed) setup.pendingSteps.push('push_main');
+  if (!setup.developPushed) setup.pendingSteps.push('push_develop');
+  if (!setup.defaultBranchSet) setup.pendingSteps.push('set_default_branch');
+  if (repo.githubOwnerRepo && !setup.mainProtected) setup.pendingSteps.push('protect_main');
+  setup.updatedAt = new Date().toISOString();
+
+  repo.branchSetup = setup;
+  if (setup.hasDevelop && setup.developPushed) {
+    repo.branch = stagingBranch;
+  }
+  await updateRepoRecord(repo);
+
+  addLog({
+    repoId: repo.id,
+    repoName: repo.name,
+    direction: repo.githubOwnerRepo ? 'server-to-github' : 'bidirectional',
+    status: setup.pendingSteps.length === 0 ? 'success' : 'info',
+    summary:
+      setup.pendingSteps.length === 0
+        ? 'Configuration branches main + develop finalisée'
+        : `Reprise branches : ${setup.pendingSteps.length} étape(s) restante(s)`,
+    details: setup.warnings.join(' | ') || 'main (prod) + develop (staging, défaut) prêts.',
+    durationMs: 0,
+  });
+
+  return getRepoStatus(id);
+}
+
+export async function updateRepoProjectAndKind(
+  id: string,
+  projectId: string,
+  kind: 'backend' | 'frontend'
+): Promise<ManagedRepo> {
+  const repo = await getRepoOrThrow(id);
+  repo.projectId = projectId;
+  repo.kind = kind;
+  await updateRepoRecord(repo);
+  return repo;
 }
 
 export function getSyncLogs(): SyncLogEntry[] {

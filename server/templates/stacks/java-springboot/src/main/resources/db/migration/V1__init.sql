@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS service_audit_logs (
+  id BIGSERIAL PRIMARY KEY,
+  action VARCHAR(120) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

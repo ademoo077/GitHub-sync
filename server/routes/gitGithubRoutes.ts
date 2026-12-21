@@ -1,13 +1,17 @@
 import express from 'express';
 import { runPreDeployBackupsForRepo } from '../backupService.ts';
 import { removeProjectCompletely } from '../deployPlatformService.ts';
+import { createRepository } from '../repositoryFactory.ts';
 import {
   addRepo,
   bidirectionalSync,
+  completeBranchSetup,
   fetchRepo,
   getGithubConfigStatus,
   getRepoDiff,
+  getRepoInternalContext,
   getRepoStatus,
+  getSafeRepoCreationDefaults,
   getSyncLogs,
   linkRepoToGithub,
   listRepoFiles,
@@ -29,7 +33,25 @@ import {
   writeRepoFile,
 } from '../gitService.ts';
 import { sanitizeSecretText } from '../githubClient.ts';
-import { requireSecOpsLead, sendSafeError } from './middleware.ts';
+import {
+  canCreateRepoOfKind,
+  canDeleteRepoOfKind,
+  DEFAULT_PROJECT_ID,
+  getEffectiveRepoKind,
+  getProjectDetail,
+  resolveRepoKind,
+} from '../projectService.ts';
+import {
+  buildRepoQuickstart,
+  listCreationTemplatesForRole,
+  type RepoCreationProgressEvent,
+} from '../repoQuickstartService.ts';
+import {
+  getScaffoldDiff,
+  repairScaffoldViaPr,
+  ScaffoldRepairForbiddenError,
+} from '../scaffoldRepairService.ts';
+import { type AuthRequest, requireSecOpsLead, sendSafeError } from './middleware.ts';
 
 export function createGitGithubRouter(): express.Router {
   const router = express.Router();
@@ -43,12 +65,177 @@ export function createGitGithubRouter(): express.Router {
     }
   });
 
-  router.post('/api/repos', async (req, res) => {
+  async function prepareRepoCreationPayload(
+    authReq: AuthRequest,
+    rawBody: unknown
+  ): Promise<{
+    payload: Parameters<typeof createRepository>[0];
+    kind: 'backend' | 'frontend';
+  }> {
+    const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
+    const isLead = authReq.authRole === 'secops-lead';
+    const rawMode =
+      body.mode === 'github' || body.mode === 'github-create' || body.mode === 'sandbox'
+        ? body.mode
+        : body.createSandbox
+          ? 'sandbox'
+          : 'sandbox';
+
+    const kind = resolveRepoKind({
+      kind: typeof body.kind === 'string' ? body.kind : undefined,
+      templateId: typeof body.templateId === 'string' ? body.templateId : undefined,
+    });
+    if (!canCreateRepoOfKind(authReq.authRole, kind)) {
+      const err = new Error(
+        `Permission refusée : votre rôle (${authReq.authRole || 'inconnu'}) ne peut pas créer un dépôt ${kind}.`
+      ) as Error & { statusCode?: number };
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const projectId =
+      typeof body.projectId === 'string' && body.projectId.trim()
+        ? body.projectId.trim()
+        : DEFAULT_PROJECT_ID;
+    if (projectId !== DEFAULT_PROJECT_ID) {
+      await getProjectDetail(projectId);
+    }
+
+    // For non-lead developers, enforce private GitHub repos in the configured default org,
+    // never accept caller-supplied tokens, org overrides, or public visibility flags.
+    const defaults = await getSafeRepoCreationDefaults();
+    if (!isLead && rawMode === 'github-create' && !defaults.githubReady) {
+      throw new Error(
+        'La publication GitHub automatique n’est pas encore activée par le Responsable SecOps.'
+      );
+    }
+
+    const effectiveMode =
+      !isLead && rawMode === 'github' ? 'sandbox' : rawMode;
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    const rawGithubName = typeof body.githubRepoName === 'string' ? body.githubRepoName.trim() : '';
+
+    return {
+      kind,
+      payload: {
+        mode: effectiveMode,
+        name: rawName || rawGithubName || undefined,
+        remoteUrl: isLead && typeof body.remoteUrl === 'string' ? body.remoteUrl.trim() : undefined,
+        githubRepoName:
+          effectiveMode === 'github-create' ? rawGithubName || rawName || undefined : undefined,
+        description:
+          typeof body.description === 'string' ? body.description.trim() || undefined : undefined,
+        privateRepo: isLead ? body.privateRepo !== false : true,
+        org: isLead
+          ? typeof body.org === 'string'
+            ? body.org.trim() || undefined
+            : undefined
+          : defaults.defaultOrg || undefined,
+        branch: isLead && typeof body.branch === 'string' ? body.branch.trim() || undefined : undefined,
+        token: isLead && typeof body.token === 'string' ? body.token.trim() || undefined : undefined,
+        templateId:
+          typeof body.templateId === 'string' && body.templateId.trim()
+            ? body.templateId.trim()
+            : undefined,
+        projectId,
+        kind,
+        domain: typeof body.domain === 'string' ? body.domain.trim() || undefined : undefined,
+        skipInitialPush: isLead ? Boolean(body.skipInitialPush) : false,
+      },
+    };
+  }
+
+  router.get('/api/repos/creation-defaults', async (req, res) => {
+    const authReq = req as AuthRequest;
     try {
-      const repo = await addRepo(req.body || {});
-      res.status(201).json({ repo });
+      const defaults = await getSafeRepoCreationDefaults();
+      const allowedKind =
+        authReq.authRole === 'backend-dev'
+          ? 'backend'
+          : authReq.authRole === 'frontend-dev'
+            ? 'frontend'
+            : 'all';
+      res.json({
+        githubReady: defaults.githubReady,
+        defaultOrg: defaults.defaultOrg,
+        allowedKind,
+        defaultProjectId: DEFAULT_PROJECT_ID,
+        templates: listCreationTemplatesForRole(authReq.authRole),
+      });
     } catch (err) {
-      sendSafeError(res, err, 'Impossible d’ajouter le dépôt', 400);
+      sendSafeError(res, err, 'Impossible de charger les options de création', 500);
+    }
+  });
+
+  router.post('/api/repos/create-stream', async (req, res) => {
+    const authReq = req as AuthRequest;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: RepoCreationProgressEvent) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+
+    try {
+      sendEvent({
+        step: 'validate',
+        status: 'running',
+        label: 'Vérification des droits et des paramètres',
+      });
+      const { payload } = await prepareRepoCreationPayload(authReq, req.body);
+      sendEvent({
+        step: 'validate',
+        status: 'completed',
+        label: 'Paramètres validés',
+        detail:
+          payload.mode === 'github-create'
+            ? `Dépôt privé · ${payload.org ? `Org ${payload.org}` : 'Compte par défaut'}`
+            : `Mode ${payload.mode}`,
+      });
+
+      const repo = await createRepository({
+        ...payload,
+        onProgress: sendEvent,
+      });
+      const quickstart = buildRepoQuickstart(repo);
+      sendEvent({
+        step: 'done',
+        status: 'completed',
+        label: 'Dépôt prêt à cloner',
+        repo,
+        quickstart,
+      });
+    } catch (err) {
+      const msg = sanitizeSecretText(
+        err instanceof Error ? err.message : 'Impossible de créer le dépôt'
+      );
+      sendEvent({
+        step: 'done',
+        status: 'failed',
+        label: 'Échec de la création',
+        error: msg,
+      });
+    } finally {
+      res.end();
+    }
+  });
+
+  router.post('/api/repos', async (req, res) => {
+    const authReq = req as AuthRequest;
+    try {
+      const { payload } = await prepareRepoCreationPayload(authReq, req.body);
+      const repo = await createRepository(payload);
+      const quickstart = buildRepoQuickstart(repo);
+      res.status(201).json({ repo, quickstart });
+    } catch (err) {
+      const statusCode =
+        err && typeof err === 'object' && 'statusCode' in err && Number((err as { statusCode?: number }).statusCode) === 403
+          ? 403
+          : 400;
+      sendSafeError(res, err, 'Impossible d’ajouter le dépôt', statusCode);
     }
   });
 
@@ -145,7 +332,21 @@ export function createGitGithubRouter(): express.Router {
   });
 
   router.delete('/api/repos/:id', async (req, res) => {
+    const authReq = req as AuthRequest;
     try {
+      let repoKind: 'backend' | 'frontend' | null = null;
+      try {
+        const ctx = await getRepoInternalContext(req.params.id);
+        repoKind = getEffectiveRepoKind(ctx.repo);
+      } catch {
+        repoKind = null;
+      }
+      if (repoKind && !canDeleteRepoOfKind(authReq.authRole, repoKind)) {
+        res.status(403).json({
+          error: `Permission refusée : votre rôle (${authReq.authRole || 'inconnu'}) ne peut pas supprimer un dépôt ${repoKind}.`,
+        });
+        return;
+      }
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const result = await removeProjectCompletely(req.params.id, {
         purgeDeployments: body.purgeDeployments !== false,
@@ -209,6 +410,45 @@ export function createGitGithubRouter(): express.Router {
       res.json({ status });
     } catch (err) {
       sendSafeError(res, err, 'Erreur écriture fichier', 400);
+    }
+  });
+
+  router.get('/api/repos/:id/scaffold-diff', async (req, res) => {
+    try {
+      const templateId = typeof req.query.templateId === 'string' ? req.query.templateId : undefined;
+      const report = await getScaffoldDiff(req.params.id, templateId);
+      res.json(report);
+    } catch (err) {
+      sendSafeError(res, err, 'Analyse du scaffolding impossible', 400);
+    }
+  });
+
+  router.post('/api/repos/:id/scaffold-repair', async (req, res) => {
+    const authReq = req as AuthRequest;
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await repairScaffoldViaPr(req.params.id, {
+        actor: authReq.authUser || 'operator',
+        actorRole: authReq.authRole,
+        explicitTemplateId: typeof body.templateId === 'string' ? body.templateId : undefined,
+        requestedBaseBranch: typeof body.baseBranch === 'string' ? body.baseBranch : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ScaffoldRepairForbiddenError) {
+        res.status(403).json({ error: sanitizeSecretText(err.message) });
+        return;
+      }
+      sendSafeError(res, err, 'Réparation du scaffolding impossible', 400);
+    }
+  });
+
+  router.post('/api/repos/:id/complete-branches', async (req, res) => {
+    try {
+      const status = await completeBranchSetup(req.params.id);
+      res.json({ status });
+    } catch (err) {
+      sendSafeError(res, err, 'Finalisation des branches impossible', 400);
     }
   });
 

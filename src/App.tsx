@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
+  BookOpen,
   Building2,
   ChevronRight,
   Container,
@@ -10,6 +11,7 @@ import {
   FileCode2,
   FileDown,
   Flame,
+  Folder,
   FolderGit2,
   GitBranch,
   GitPullRequest,
@@ -48,8 +50,10 @@ import { FrontendSyncHubView } from './components/FrontendSyncHubView';
 import { GithubOrgWizardModal } from './components/GithubOrgWizardModal';
 import { IdeasAndBlueprints } from './components/IdeasAndBlueprints';
 import { InfraProxyFirewallView } from './components/InfraProxyFirewallView';
+import { DeveloperDocsView } from './components/DeveloperDocsView';
 import { LoginView } from './components/LoginView';
 import { PlatformsSecurityView } from './components/PlatformsSecurityView';
+import { ProjectsWorkspaceView } from './components/ProjectsWorkspaceView';
 import { PublicPresentationPage } from './components/PublicPresentationPage';
 import { RepoSettingsPanel } from './components/RepoSettingsPanel';
 import { SlaReportsView } from './components/SlaReportsView';
@@ -71,12 +75,14 @@ import type {
   GithubConfigStatus,
   OperatorRole,
   PlatformDeploymentRecord,
+  ProjectWithCounts,
   RepoStatusDetail,
   SyncLogEntry,
   SyncPolicy,
 } from './types';
 
 type ActiveTab =
+  | 'projects'
   | 'platforms'
   | 'deploy'
   | 'frontend-hub'
@@ -84,6 +90,7 @@ type ActiveTab =
   | 'docker'
   | 'team'
   | 'logs'
+  | 'docs'
   | 'feedback';
 type SyncSubView = 'operations' | 'files' | 'ideas';
 type PlatformsSubView = 'probes' | 'infra' | 'sla';
@@ -96,15 +103,18 @@ const NAV_ITEMS: ReadonlyArray<{
   icon: typeof ShieldCheck;
   secOpsOnly?: boolean;
   hideForFrontend?: boolean;
+  devVisible?: boolean;
 }> = [
+  { key: 'projects', labelFr: 'Projets', labelAr: 'المشاريع', icon: Folder, devVisible: true },
   { key: 'platforms', labelFr: 'Plateformes', labelAr: 'المنصات', icon: ShieldCheck, secOpsOnly: true },
   { key: 'deploy', labelFr: 'Déployer', labelAr: 'النشر', icon: Rocket, hideForFrontend: true },
   { key: 'frontend-hub', labelFr: 'API & Front', labelAr: 'API والواجهة', icon: LayoutTemplate },
   { key: 'sync', labelFr: 'Git Sync', labelAr: 'Git Sync', icon: GitBranch },
   { key: 'docker', labelFr: 'Docker', labelAr: 'Docker', icon: Container, hideForFrontend: true },
   { key: 'team', labelFr: 'Équipe', labelAr: 'الفريق', icon: Users, secOpsOnly: true },
-  { key: 'logs', labelFr: 'Journal', labelAr: 'السجل', icon: ScrollText },
-  { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus },
+  { key: 'logs', labelFr: 'Activité', labelAr: 'النشاط', icon: ScrollText, devVisible: true },
+  { key: 'docs', labelFr: 'Documentation', labelAr: 'التوثيق', icon: BookOpen, devVisible: true },
+  { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus, devVisible: true },
 ];
 
 const REPO_STATE_AR: Record<string, string> = {
@@ -124,13 +134,16 @@ export default function App() {
     initialized: true,
     envManaged: false,
   });
+  const [projects, setProjects] = useState<ProjectWithCounts[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [addRepoProjectId, setAddRepoProjectId] = useState<string | undefined>(undefined);
   const [repos, setRepos] = useState<RepoStatusDetail[]>([]);
   const [deployments, setDeployments] = useState<PlatformDeploymentRecord[]>([]);
   const [githubStatus, setGithubStatus] = useState<GithubConfigStatus | null>(null);
   const [selectedId, setSelectedId] = useState<string>('');
   const [repoSearch, setRepoSearch] = useState('');
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('platforms');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('projects');
   const [deploySubView, setDeploySubView] = useState<DeploySubView>('catalog');
   const [platformsSubView, setPlatformsSubView] = useState<PlatformsSubView>('probes');
   const [dockerSubView, setDockerSubView] = useState<DockerSubView>('containers');
@@ -241,11 +254,11 @@ export default function App() {
       const s = await api.getAuthSession();
       setSessionState(s);
       if (s.authenticated && s.role === 'backend-dev') {
-        setActiveTab((prev) => (prev === 'platforms' || prev === 'team' ? 'deploy' : prev));
+        setActiveTab((prev) => (prev === 'platforms' || prev === 'team' ? 'projects' : prev));
       } else if (s.authenticated && s.role === 'frontend-dev') {
         setActiveTab((prev) =>
           prev === 'platforms' || prev === 'team' || prev === 'deploy' || prev === 'docker'
-            ? 'frontend-hub'
+            ? 'projects'
             : prev
         );
       }
@@ -287,15 +300,17 @@ export default function App() {
     if (!sessionState.authenticated) return;
     try {
       const canReadGhStatus = sessionState.role !== 'frontend-dev';
-      const [{ repos: repoList }, { logs: logList }, depRes, ghRes] = await Promise.all([
+      const [{ repos: repoList }, { logs: logList }, depRes, ghRes, projRes] = await Promise.all([
         api.listRepos(),
         api.getLogs(),
         api.listDeployments().catch(() => ({ deployments: [] as PlatformDeploymentRecord[] })),
         canReadGhStatus ? api.getGithubStatus().catch(() => null) : Promise.resolve(null),
+        api.listProjects().catch(() => ({ projects: [] as ProjectWithCounts[] })),
       ]);
       setRepos(repoList);
       setLogs(logList);
       setDeployments(depRes.deployments);
+      setProjects(projRes.projects);
       if (ghRes) setGithubStatus(ghRes);
       setSelectedId((prev) => {
         if (prev && repoList.some((r) => r.repo.id === prev)) return prev;
@@ -401,17 +416,17 @@ export default function App() {
   const isSecOpsLead = userRole === 'secops-lead';
   const isFrontendDev = userRole === 'frontend-dev';
   const visibleNavItems = NAV_ITEMS.filter((item) => {
-    if (item.secOpsOnly && !isSecOpsLead) return false;
-    if (item.hideForFrontend && isFrontendDev) return false;
-    return true;
+    if (isSecOpsLead) return true;
+    // Ultra-simple 4-tab navigation for developers (Projets, Activité, Documentation, Feedback)
+    return Boolean(item.devVisible);
   });
 
   useEffect(() => {
     if (!sessionState.authenticated) return;
     if (!isSecOpsLead && (activeTab === 'platforms' || activeTab === 'team')) {
-      setActiveTab(isFrontendDev ? 'frontend-hub' : 'deploy');
+      setActiveTab('projects');
     } else if (isFrontendDev && (activeTab === 'deploy' || activeTab === 'docker')) {
-      setActiveTab('frontend-hub');
+      setActiveTab('projects');
     }
   }, [activeTab, isFrontendDev, isSecOpsLead, sessionState.authenticated]);
 
@@ -476,16 +491,23 @@ export default function App() {
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
 
+    // All roles can create a repo of their allowed kind via the 2-field modal
+    items.push({
+      id: 'act-new-repo',
+      group: 'actions',
+      label: isAr ? 'مستودع جديد' : 'Nouveau dépôt',
+      description: isAr
+        ? 'إنشاء مستودع جديد بخطوتين فقط'
+        : 'Créer un dépôt (Framework + nom)',
+      keywords: 'repo add create clone new projet dépôt',
+      icon: Plus,
+      onSelect: () => {
+        setAddRepoProjectId(selectedProjectId || undefined);
+        setAddModalOpen(true);
+      },
+    });
+
     if (!isFrontendDev) {
-      items.push({
-        id: 'act-new-repo',
-        group: 'actions',
-        label: isAr ? 'مشروع جديد / استنساخ مستودع' : 'Nouveau projet / Ajouter un dépôt',
-        description: isAr ? 'ربط مشروع محلي أو مستودع GitHub' : 'Créer ou lier un dépôt Git à la console',
-        keywords: 'repo add create clone new projet dépôt',
-        icon: Plus,
-        onSelect: () => setAddModalOpen(true),
-      });
       if (activeRepo) {
         items.push({
           id: 'act-sync',
@@ -605,7 +627,23 @@ export default function App() {
       });
     }
 
-    // Projects
+    // Project folders in Ctrl+K
+    for (const p of projects) {
+      items.push({
+        id: `project-${p.id}`,
+        group: 'projects',
+        label: p.name,
+        description: `${p.backendCount} backend · ${p.frontendCount} frontend`,
+        keywords: `projet folder dossier ${p.name} ${p.slug}`,
+        icon: Folder,
+        onSelect: () => {
+          setSelectedProjectId(p.id);
+          setActiveTab('projects');
+        },
+      });
+    }
+
+    // Repos in Ctrl+K
     for (const r of repos) {
       items.push({
         id: `repo-${r.repo.id}`,
@@ -616,10 +654,10 @@ export default function App() {
         icon: FolderGit2,
         onSelect: () => {
           setSelectedId(r.repo.id);
-          if (isFrontendDev) setActiveTab('frontend-hub');
+          setActiveTab(isFrontendDev ? 'frontend-hub' : 'sync');
           pushToast({
             tone: 'info',
-            title: isAr ? 'المشروع النشط' : 'Projet sélectionné',
+            title: isAr ? 'المستودع النشط' : 'Dépôt sélectionné',
             message: r.repo.name,
             durationMs: 2200,
           });
@@ -637,6 +675,7 @@ export default function App() {
     isFrontendDev,
     isSecOpsLead,
     navigateRoute,
+    projects,
     pushToast,
     refreshAll,
     repos,
@@ -723,13 +762,7 @@ export default function App() {
             applyLaunchTarget(pendingLaunchTarget, role);
             setPendingLaunchTarget(null);
           } else {
-            setActiveTab(
-              role === 'frontend-dev'
-                ? 'frontend-hub'
-                : role === 'backend-dev'
-                ? 'deploy'
-                : 'platforms'
-            );
+            setActiveTab('projects');
             setDeploySubView('catalog');
           }
         }}
@@ -762,260 +795,170 @@ export default function App() {
           </div>
         </div>
 
-        <div className="p-4 flex-1 overflow-y-auto space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
-            </span>
-            {!isFrontendDev && (
+        <div className="p-3.5 flex-1 overflow-y-auto space-y-5">
+          {/* Primary Navigation — single source of truth on desktop */}
+          <nav
+            aria-label={isAr ? 'التنقل الرئيسي' : 'Navigation principale'}
+            className="space-y-1"
+          >
+            {visibleNavItems.map(({ key, labelFr, labelAr, icon: Icon }) => {
+              const isActive = activeTab === key;
+              const label = isAr ? labelAr : labelFr;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    if (key === 'feedback' && activeTab !== 'feedback') {
+                      setFeedbackContextTab(activeTab);
+                    }
+                    setActiveTab(key);
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute start-0 top-1.5 bottom-1.5 w-0.5 bg-cyan-500 rounded-e-full"
+                    />
+                  )}
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    <TechText text={label} />
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Compact Repos / Projects list */}
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {isAr ? `المستودعات (${repos.length})` : `Dépôts (${repos.length})`}
+              </span>
               <button
                 type="button"
-                onClick={() => setAddModalOpen(true)}
+                onClick={() => {
+                  setAddRepoProjectId(selectedProjectId || undefined);
+                  setAddModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {isAr ? 'إضافة' : 'Ajouter'}
               </button>
-            )}
-          </div>
-
-          {repos.length > 4 && (
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={repoSearch}
-                onChange={(e) => setRepoSearch(e.target.value)}
-                placeholder={isAr ? 'تصفية المشاريع...' : 'Filtrer les projets...'}
-                className="w-full ps-8 pe-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-slate-800 dark:text-slate-200"
-              />
             </div>
-          )}
 
-          <div className="space-y-1.5">
-            {repos
-              .filter((item) => {
-                const q = repoSearch.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  item.repo.name.toLowerCase().includes(q) ||
-                  item.repo.id.toLowerCase().includes(q) ||
-                  (item.repo.githubOwnerRepo || '').toLowerCase().includes(q)
-                );
-              })
-              .map((item) => {
-                const isSelected = activeRepo?.repo.id === item.repo.id;
-                const stateTone =
-                  item.stateLabel === 'Synchronisé'
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : item.stateLabel === 'Conflit' || item.stateLabel === 'Divergence'
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-amber-600 dark:text-amber-400';
-                const displayState = isAr
-                  ? REPO_STATE_AR[item.stateLabel] || item.stateLabel
-                  : item.stateLabel;
-                const linkedDeps = deployments.filter((d) => d.repoId === item.repo.id);
-                return (
-                  <div
-                    key={item.repo.id}
-                    className={`group flex items-center gap-1 rounded-lg border transition-colors ${
-                      isSelected
-                        ? 'border-cyan-500/40 bg-cyan-50/80 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
-                        : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(item.repo.id)}
-                      className="flex-1 min-w-0 text-start px-3 py-2.5 cursor-pointer"
+            {repos.length > 4 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder={isAr ? 'تصفية...' : 'Filtrer...'}
+                  className="w-full ps-8 pe-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-slate-800 dark:text-slate-200"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1">
+              {repos
+                .filter((item) => {
+                  const q = repoSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    item.repo.name.toLowerCase().includes(q) ||
+                    item.repo.id.toLowerCase().includes(q) ||
+                    (item.repo.githubOwnerRepo || '').toLowerCase().includes(q)
+                  );
+                })
+                .map((item) => {
+                  const isSelected = activeRepo?.repo.id === item.repo.id;
+                  const stateTone =
+                    item.stateLabel === 'Synchronisé'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : item.stateLabel === 'Conflit' || item.stateLabel === 'Divergence'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-amber-600 dark:text-amber-400';
+                  const displayState = isAr
+                    ? REPO_STATE_AR[item.stateLabel] || item.stateLabel
+                    : item.stateLabel;
+                  const linkedDeps = deployments.filter((d) => d.repoId === item.repo.id);
+                  return (
+                    <div
+                      key={item.repo.id}
+                      className={`group flex items-center gap-1 rounded-lg border transition-colors ${
+                        isSelected
+                          ? 'border-cyan-500/40 bg-cyan-50/80 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
+                          : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                      }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <FolderGit2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                        <span className="text-xs font-semibold truncate">{item.repo.name}</span>
-                      </div>
-                      <div className="mt-1 ps-6 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-                        <TechTerm mono>{item.currentBranch}</TechTerm>
-                        <span aria-hidden="true">·</span>
-                        <TechTerm mono>{`+${item.ahead}/-${item.behind}`}</TechTerm>
-                        <span aria-hidden="true">·</span>
-                        <span className={stateTone}>{displayState}</span>
-                      </div>
-                    </button>
-                    {!isFrontendDev && (
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteTarget({
-                            mode: 'repo',
-                            repo: item,
-                            linkedDeployments: linkedDeps,
-                          });
-                        }}
-                        title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                        aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                        className="me-1.5 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
+                        onClick={() => setSelectedId(item.repo.id)}
+                        className="flex-1 min-w-0 text-start px-2.5 py-2 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <div className="flex items-center gap-2">
+                          <FolderGit2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                          <span className="text-xs font-semibold truncate">{item.repo.name}</span>
+                        </div>
+                        <div className="mt-0.5 ps-5.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                          <TechTerm mono>{item.currentBranch}</TechTerm>
+                          <span aria-hidden="true">·</span>
+                          <span className={stateTone}>{displayState}</span>
+                        </div>
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+                      {!isFrontendDev && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteTarget({
+                              mode: 'repo',
+                              repo: item,
+                              linkedDeployments: linkedDeps,
+                            });
+                          }}
+                          title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                          aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
+                          className="me-1 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-              {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
+          {isSecOpsLead && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setOrgWizardOpen(true)}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                <span className="truncate">
+                  {isAr
+                    ? githubStatus?.defaultOrg
+                      ? `منظمة GitHub (@${githubStatus.defaultOrg})`
+                      : 'ربط منظمة GitHub'
+                    : githubStatus?.defaultOrg
+                    ? `Org GitHub (@${githubStatus.defaultOrg})`
+                    : 'Lier Org GitHub'}
+                </span>
+              </button>
             </div>
-            {[
-              ...(isSecOpsLead
-                ? [
-                    {
-                      label: isAr
-                        ? githubStatus?.defaultOrg
-                          ? `منظمة GitHub (@${githubStatus.defaultOrg})`
-                          : 'ربط منظمة GitHub'
-                        : githubStatus?.defaultOrg
-                        ? `Org GitHub (@${githubStatus.defaultOrg})`
-                        : 'Lier Org GitHub',
-                      icon: Building2,
-                      active: orgWizardOpen,
-                      onClick: () => setOrgWizardOpen(true),
-                    },
-                  ]
-                : []),
-              {
-                label: isAr ? 'مركز API والواجهة' : 'Frontend Hub & API',
-                icon: LayoutTemplate,
-                active: activeTab === 'frontend-hub',
-                onClick: () => setActiveTab('frontend-hub'),
-              },
-              ...(!isFrontendDev
-                ? [
-                    {
-                      label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
-                      icon: Rocket,
-                      active: activeTab === 'deploy' && deploySubView === 'catalog',
-                      onClick: () => {
-                        setActiveTab('deploy');
-                        setDeploySubView('catalog');
-                      },
-                    },
-                    {
-                      label: isAr ? 'مسار E2E & SecOps' : 'Pipeline E2E & SecOps',
-                      icon: Shield,
-                      active: activeTab === 'deploy' && deploySubView === 'secops',
-                      onClick: () => {
-                        setActiveTab('deploy');
-                        setDeploySubView('secops');
-                      },
-                    },
-                    {
-                      label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
-                      icon: GitPullRequest,
-                      active: activeTab === 'deploy' && deploySubView === 'cicd',
-                      onClick: () => {
-                        setActiveTab('deploy');
-                        setDeploySubView('cicd');
-                      },
-                    },
-                    {
-                      label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
-                      icon: Lock,
-                      active: activeTab === 'deploy' && deploySubView === 'vault',
-                      onClick: () => {
-                        setActiveTab('deploy');
-                        setDeploySubView('vault');
-                      },
-                    },
-                  ]
-                : [
-                    {
-                      label: isAr ? 'تصفح الملفات (قراءة)' : 'Fichiers projet (lecture)',
-                      icon: FileCode2,
-                      active: activeTab === 'sync',
-                      onClick: () => {
-                        setActiveTab('sync');
-                        setSyncSubView('files');
-                      },
-                    },
-                  ]),
-              ...(isSecOpsLead
-                ? [
-                    {
-                      label: isAr ? 'Nginx، SSL وجدار الحماية' : 'Nginx, SSL & Pare-feu',
-                      icon: Flame,
-                      active: activeTab === 'platforms' && platformsSubView === 'infra',
-                      onClick: () => {
-                        setActiveTab('platforms');
-                        setPlatformsSubView('infra');
-                      },
-                    },
-                  ]
-                : []),
-              ...(!isFrontendDev
-                ? [
-                    {
-                      label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
-                      icon: Cpu,
-                      active: activeTab === 'docker' && dockerSubView === 'observability',
-                      onClick: () => {
-                        setActiveTab('docker');
-                        setDockerSubView('observability');
-                      },
-                    },
-                    {
-                      label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
-                      icon: Database,
-                      active: activeTab === 'docker' && dockerSubView === 'db',
-                      onClick: () => {
-                        setActiveTab('docker');
-                        setDockerSubView('db');
-                      },
-                    },
-                  ]
-                : []),
-              ...(isSecOpsLead
-                ? [
-                    {
-                      label: isAr ? 'SLA وتقارير PDF' : 'SLA & Rapports PDF',
-                      icon: Activity,
-                      active: activeTab === 'platforms' && platformsSubView === 'sla',
-                      onClick: () => {
-                        setActiveTab('platforms');
-                        setPlatformsSubView('sla');
-                      },
-                    },
-                  ]
-                : []),
-              {
-                label: isAr ? 'العرض التقديمي للمنصة' : 'Présentation Plateforme',
-                icon: Presentation,
-                active: false,
-                onClick: () => navigateRoute('/presentation'),
-              },
-            ].map((shortcut) => {
-              const Icon = shortcut.icon;
-              return (
-                <button
-                  key={shortcut.label}
-                  type="button"
-                  onClick={shortcut.onClick}
-                  className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                    shortcut.active
-                      ? 'bg-cyan-50/80 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                  <span className="truncate">
-                    <TechText text={shortcut.label} />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          )}
         </div>
 
         <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
@@ -1296,119 +1239,29 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Quick shortcuts */}
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 mb-1.5">
-                  {isAr ? 'اختصارات سريعة' : 'Accès rapides'}
+              {isSecOpsLead && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      setOrgWizardOpen(true);
+                    }}
+                    className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                    <span className="truncate">
+                      {isAr
+                        ? githubStatus?.defaultOrg
+                          ? `منظمة GitHub (@${githubStatus.defaultOrg})`
+                          : 'ربط منظمة GitHub'
+                        : githubStatus?.defaultOrg
+                        ? `Org GitHub (@${githubStatus.defaultOrg})`
+                        : 'Lier Org GitHub'}
+                    </span>
+                  </button>
                 </div>
-                {[
-                  ...(isSecOpsLead
-                    ? [
-                        {
-                          label: isAr
-                            ? githubStatus?.defaultOrg
-                              ? `منظمة GitHub (@${githubStatus.defaultOrg})`
-                              : 'ربط منظمة GitHub'
-                            : githubStatus?.defaultOrg
-                            ? `Org GitHub (@${githubStatus.defaultOrg})`
-                            : 'Lier Org GitHub',
-                          icon: Building2,
-                          action: () => setOrgWizardOpen(true),
-                        },
-                      ]
-                    : []),
-                  {
-                    label: isAr ? 'مركز API والواجهة' : 'Frontend Hub & API',
-                    icon: LayoutTemplate,
-                    action: () => setActiveTab('frontend-hub'),
-                  },
-                  ...(!isFrontendDev
-                    ? [
-                        {
-                          label: isAr ? 'النشر الفوري 1-Clic' : 'Déploiement 1-Clic',
-                          icon: Rocket,
-                          action: () => {
-                            setActiveTab('deploy');
-                            setDeploySubView('catalog');
-                          },
-                        },
-                        {
-                          label: isAr ? 'CI/CD ومعاينات PR' : 'CI/CD & Previews PR',
-                          icon: GitPullRequest,
-                          action: () => {
-                            setActiveTab('deploy');
-                            setDeploySubView('cicd');
-                          },
-                        },
-                        {
-                          label: isAr ? 'خزينة .env والأسرار' : 'Coffre .env & Secrets',
-                          icon: Lock,
-                          action: () => {
-                            setActiveTab('deploy');
-                            setDeploySubView('vault');
-                          },
-                        },
-                      ]
-                    : []),
-                  ...(isSecOpsLead
-                    ? [
-                        {
-                          label: isAr ? 'Nginx، SSL وجدار الحماية' : 'Nginx, SSL & Pare-feu',
-                          icon: Flame,
-                          action: () => {
-                            setActiveTab('platforms');
-                            setPlatformsSubView('infra');
-                          },
-                        },
-                      ]
-                    : []),
-                  ...(!isFrontendDev
-                    ? [
-                        {
-                          label: isAr ? 'المراقبة و Shell' : 'Observabilité & Shell',
-                          icon: Cpu,
-                          action: () => {
-                            setActiveTab('docker');
-                            setDockerSubView('observability');
-                          },
-                        },
-                        {
-                          label: isAr ? 'DB، الترحيل و SQL' : 'DB, Migrations & SQL',
-                          icon: Database,
-                          action: () => {
-                            setActiveTab('docker');
-                            setDockerSubView('db');
-                          },
-                        },
-                      ]
-                    : []),
-                  {
-                    label: isAr ? 'العرض التقديمي للمنصة' : 'Présentation Plateforme',
-                    icon: Presentation,
-                    action: () => {
-                      navigateRoute('/presentation');
-                    },
-                  },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => {
-                        item.action();
-                        setMobileDrawerOpen(false);
-                      }}
-                      className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 cursor-pointer"
-                    >
-                      <Icon className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                      <span className="truncate">
-                        <TechText text={item.label} />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              )}
             </div>
 
             <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
@@ -1497,14 +1350,14 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract: Single compact sticky row on mobile & desktop */}
         <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800/90 bg-white/95 dark:bg-[#0C121D]/95 backdrop-blur-md">
-          <div className="h-14 lg:h-16 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-            {/* Zone 1: Mobile/Tablet Drawer Trigger + Context Breadcrumb */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <div className="h-14 lg:h-16 px-3 sm:px-6 flex items-center justify-between gap-3">
+            {/* Left: Mobile Drawer Trigger + Clean Single-Line Breadcrumb (zero overlap) */}
+            <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(true)}
                 aria-label={isAr ? 'فتح قائمة التنقل' : 'Ouvrir le menu de navigation'}
-                className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+                className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -1518,87 +1371,40 @@ export default function App() {
               </div>
               <div className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 min-w-0">
                 <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
-                <span className="hidden sm:inline whitespace-nowrap">
+                <span className="hidden sm:inline whitespace-nowrap shrink-0">
                   {isAr ? 'ولاية الجزائر' : "Wilaya d'Alger"}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
-                <button
-                  type="button"
-                  onClick={() => setMobileDrawerOpen(true)}
-                  className="lg:pointer-events-none font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[140px] sm:max-w-[220px] text-start cursor-pointer lg:cursor-default"
-                  title={activeRepo ? activeRepo.repo.workspacePath || activeRepo.repo.name : 'SecOps & Git Sync'}
-                >
-                  {activeRepo ? activeRepo.repo.name : <TechTerm>SecOps &amp; Git Sync</TechTerm>}
-                </button>
+                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
+                  {(() => {
+                    const currentNav = visibleNavItems.find((n) => n.key === activeTab);
+                    if (activeTab === 'sync' && activeRepo) return activeRepo.repo.name;
+                    if (currentNav) return isAr ? currentNav.labelAr : currentNav.labelFr;
+                    return activeRepo ? activeRepo.repo.name : 'SecOps & Git Sync';
+                  })()}
+                </span>
               </div>
             </div>
 
-            {/* Zone 2: Primary Navigation with Icons (Desktop >= lg) */}
-            <nav
-              aria-label={isAr ? 'التنقل الرئيسي' : 'Navigation principale'}
-              className="hidden lg:flex items-center gap-1 h-16"
-            >
-              {visibleNavItems.map(({ key, labelFr, labelAr, icon: Icon }) => {
-                const isActive = activeTab === key;
-                const label = isAr ? labelAr : labelFr;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      if (key === 'feedback' && activeTab !== 'feedback') {
-                        setFeedbackContextTab(activeTab);
-                      }
-                      setActiveTab(key);
-                    }}
-                    className={`relative h-full inline-flex items-center px-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      isActive
-                        ? 'text-cyan-600 dark:text-cyan-400'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    <span
-                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors ${
-                        isActive
-                          ? 'bg-cyan-50 dark:bg-cyan-500/10'
-                          : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>
-                        <TechText text={label} />
-                      </span>
-                    </span>
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-x-3 bottom-0 h-0.5 bg-cyan-500 rounded-t-full"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Zone 3: Quick Search (Ctrl+K) / Language / Theme Toggle + Primary CTA */}
+            {/* Right: Search (Ctrl+K) + Mobile toggles + Single Primary Action */}
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setCommandPaletteOpen(true)}
                 aria-label={isAr ? 'بحث سريع' : 'Recherche rapide (Ctrl+K)'}
                 title={isAr ? 'بحث سريع (Ctrl+K)' : 'Ouvrir la palette de commandes (Ctrl+K)'}
-                className="inline-flex items-center gap-2 px-2.5 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:border-cyan-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-2.5 h-9 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:border-cyan-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="hidden xl:inline text-slate-500 dark:text-slate-400">
-                  {isAr ? 'بحث...' : 'Actions...'}
+                <span className="hidden md:inline text-slate-500 dark:text-slate-400">
+                  {isAr ? 'بحث...' : 'Rechercher...'}
                 </span>
                 <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400">
                   Ctrl K
                 </kbd>
               </button>
 
-              <div className="lg:hidden">
+              <div className="lg:hidden shrink-0">
                 <LanguageToggle variant="adaptive" />
               </div>
 
@@ -1614,26 +1420,12 @@ export default function App() {
                     ? 'التبديل إلى الوضع الداكن'
                     : 'Passer en thème sombre'
                 }
-                className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
               </button>
 
-              {!isFrontendDev && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('deploy');
-                    setDeploySubView('catalog');
-                  }}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#06090F] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                  <span>{isAr ? 'مشروع جديد' : 'Nouveau projet'}</span>
-                </button>
-              )}
-
-              {activeRepo && !isFrontendDev ? (
+              {activeTab === 'sync' && activeRepo && !isFrontendDev ? (
                 <button
                   type="button"
                   disabled={busyAction !== null}
@@ -1643,41 +1435,32 @@ export default function App() {
                       return res.message;
                     })
                   }
-                  className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ArrowLeftRight
                     className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
                   />
-                  <span className="hidden xs:inline sm:inline">
+                  <span className="hidden sm:inline">
                     {busyAction === 'sync'
                       ? isAr
-                        ? 'جاري المزامنة...'
+                        ? 'جاري...'
                         : 'Sync...'
                       : isAr
                       ? 'مزامنة'
                       : 'Synchroniser'}
                   </span>
                 </button>
-              ) : isFrontendDev ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('frontend-hub')}
-                  className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-violet-600 hover:bg-violet-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LayoutTemplate className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'مركز API' : 'API & Front'}</span>
-                </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveTab('deploy');
-                    setDeploySubView('catalog');
+                    setAddRepoProjectId(selectedProjectId || undefined);
+                    setAddModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:hidden"
+                  className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'جديد' : 'Projet'}</span>
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{isAr ? 'جديد' : 'Nouveau'}</span>
                 </button>
               )}
             </div>
@@ -1693,6 +1476,33 @@ export default function App() {
               <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
               <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
             </div>
+          ) : activeTab === 'projects' ? (
+            <ProjectsWorkspaceView
+              projects={projects}
+              repos={repos}
+              selectedProjectId={selectedProjectId}
+              userRole={userRole}
+              isAr={isAr}
+              loading={loading}
+              onSelectProject={setSelectedProjectId}
+              onOpenCreateRepo={(projectId) => {
+                setAddRepoProjectId(projectId);
+                setAddModalOpen(true);
+              }}
+              onOpenRepo={(detail) => {
+                setSelectedId(detail.repo.id);
+                setActiveTab(isFrontendDev ? 'frontend-hub' : 'sync');
+              }}
+              onDeleteRepo={(detail) => {
+                setDeleteTarget({
+                  mode: 'repo',
+                  repo: detail,
+                  linkedDeployments: deployments.filter((d) => d.repoId === detail.repo.id),
+                });
+              }}
+              onRefresh={refreshAll}
+              onNotify={(msg, isErr) => notify(msg, isErr)}
+            />
           ) : activeTab === 'platforms' && isSecOpsLead ? (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800/90 rounded-lg">
@@ -1869,6 +1679,13 @@ export default function App() {
             </div>
           ) : activeTab === 'logs' ? (
             <SyncLogsView logs={logs} />
+          ) : activeTab === 'docs' ? (
+            <DeveloperDocsView
+              userRole={userRole}
+              isAr={isAr}
+              onOpenPresentation={() => navigateRoute('/presentation')}
+              onNotify={(msg, isErr) => notify(msg, isErr)}
+            />
           ) : activeTab === 'feedback' ? (
             <FeedbackView
               userRole={userRole}
@@ -2190,6 +2007,7 @@ export default function App() {
       <AddRepoModal
         open={addModalOpen}
         userRole={sessionState.role}
+        defaultProjectId={addRepoProjectId || selectedProjectId || undefined}
         onClose={() => setAddModalOpen(false)}
         onOpenOrgWizard={
           isSecOpsLead
@@ -2199,13 +2017,16 @@ export default function App() {
               }
             : undefined
         }
-        onSubmit={async (payload) => {
-          const { repo } = await api.addRepo(payload);
+        onRepoCreated={async (repo) => {
           await refreshAll();
           setSelectedId(repo.repo.id);
           notify(
-            `Dépôt ${repo.repo.name} prêt dans ${repo.repo.workspacePath || `.git-sync-workspaces/${repo.repo.workspaceFolder}`}.`
+            `Dépôt ${repo.repo.name} prêt (branche par défaut : ${repo.repo.branchSetup?.defaultBranch || repo.currentBranch}).`
           );
+        }}
+        onComponentCreated={async (component) => {
+          await refreshAll();
+          notify(`Composant ${component.name} (${component.environment}) créé et sécurisé.`);
         }}
       />
 

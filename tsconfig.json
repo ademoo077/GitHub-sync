@@ -16,5 +16,6 @@
     "noUnusedParameters": false,
     "types": ["node"]
   },
-  "include": ["src", "server.ts", "server"]
+  "include": ["src", "server.ts", "server"],
+  "exclude": ["server/templates/stacks"]
 }

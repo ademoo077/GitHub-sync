@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { StackLogoSvg } from './StackLogoSvg';
 import type {
   DeployTemplateInfo,
   GithubActionRunInfo,
@@ -1009,87 +1010,73 @@ export function DeployStudioView({
 
   return (
     <div className="space-y-6">
-      {/* Studio Overview Strip */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 mb-1">
-              <span>Cellule Technique de Numérisation · Wilaya d&apos;Alger</span>
-              <span>·</span>
-              <span>{isSecOpsLead ? 'SecOps Lead' : 'Espace Développeur'}</span>
-            </div>
-            <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
-              {isSecOpsLead
-                ? 'Orchestrateur Multi-Plateforme & Production Backend'
-                : 'Créer & Publier un Projet Backend'}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isSecOpsLead
-                ? 'Déploiement multi-stacks avec allocation de port sans conflit, bascule Zero-Downtime Blue/Green et coffre chiffré .env.'
-                : githubStatus?.defaultOrg
-                ? `Choisissez une stack, nommez votre service et publiez directement dans l’organisation ${githubStatus.defaultOrg} sans configuration GitHub.`
-                : 'Choisissez une stack, nommez votre service et déployez directement — les accès GitHub et la sécurité sont gérés par l’équipe SecOps.'}
-            </p>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 text-left sm:text-right font-mono tabular-nums w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200 dark:border-slate-800/80">
-            <div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Plateformes</div>
-              <div className="text-base font-bold text-slate-900 dark:text-slate-100">
-                {deployments.length}
+      {/* Studio Overview Strip — simplified for developers, full KPIs for secops-lead */}
+      {isSecOpsLead && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400 mb-1">
+                <span>Cellule Technique de Numérisation · Wilaya d&apos;Alger</span>
+                <span>·</span>
+                <span>SecOps Lead</span>
               </div>
+              <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+                Orchestrateur Multi-Plateforme &amp; Production Backend
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Déploiement multi-stacks avec allocation de port sans conflit, bascule Zero-Downtime Blue/Green et coffre chiffré .env.
+              </p>
             </div>
-            <div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Compose durci</div>
-              <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">
-                {hardenedCount}/{hardeningItems.length}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Nœuds en ligne</div>
-              <div className="text-base font-bold text-cyan-600 dark:text-cyan-400">
-                {onlineNodesCount}/{nodes.length}
-              </div>
-            </div>
-            {isSecOpsLead ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 text-left sm:text-right font-mono tabular-nums w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200 dark:border-slate-800/80">
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Stockage MinIO</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Plateformes</div>
+                <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {deployments.length}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Compose durci</div>
+                <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">
+                  {hardenedCount}/{hardeningItems.length}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Nœuds en ligne</div>
+                <div className="text-base font-bold text-cyan-600 dark:text-cyan-400">
+                  {onlineNodesCount}/{nodes.length}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Stockage S3</div>
                 <div className="text-base font-bold text-slate-900 dark:text-slate-100">
                   {minioConfig?.configured ? 'Actif' : 'À configurer'}
                 </div>
               </div>
-            ) : (
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Stacks prêtes</div>
-                <div className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  {templates.length}
-                </div>
-              </div>
-            )}
+            </div>
           </div>
-        </div>
 
-        {/* Sub-navigation bar (clean responsive wrap without horizontal scrollbar) */}
-        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center gap-1.5">
-          {subTabs.map(({ key, label, icon: Icon }) => {
-            const active = subView === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => onChangeSubView(key)}
-                className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-cyan-600 text-white shadow-sm'
-                    : 'bg-slate-100/90 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center gap-1.5">
+            {subTabs.map(({ key, label, icon: Icon }) => {
+              const active = subView === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onChangeSubView(key)}
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-cyan-600 text-white shadow-sm'
+                      : 'bg-slate-100/90 dark:bg-[#06090F] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {loading ? (
         <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
@@ -1186,16 +1173,33 @@ export function DeployStudioView({
                         }`}
                       >
                         <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                              {tpl.name}
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 shrink-0 shadow-2xs">
+                                <StackLogoSvg id={tpl.id} className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                                  {tpl.name}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                  {tpl.stackLabel}
+                                </div>
+                              </div>
                             </div>
-                            <span className="text-[11px] font-mono text-cyan-700 dark:text-cyan-400 tabular-nums shrink-0">
-                              :{tpl.defaultPort}
-                            </span>
-                          </div>
-                          <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                            {tpl.stackLabel}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[11px] font-mono text-cyan-700 dark:text-cyan-400 tabular-nums">
+                                :{tpl.defaultPort}
+                              </span>
+                              {selected && (
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-cyan-600 text-white"
+                                >
+                                  <Check className="w-2.5 h-2.5" />
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                             {tpl.description}

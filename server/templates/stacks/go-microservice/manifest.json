@@ -1,0 +1,36 @@
+{
+  "id": "go-microservice",
+  "name": "Go 1.27 Microservice",
+  "kind": "backend",
+  "source": "go mod init + layout cmd/ & internal/",
+  "version": "1.27.5",
+  "dockerImage": "golang:1.27.5-alpine",
+  "generatorCommand": "go mod init example.com/app (avec structure cmd/server et internal/)",
+  "generatedAt": "2026-12-21T09:02:34.404Z",
+  "generationMode": "offline-snapshot",
+  "needsDockerRefresh": true,
+  "excludedPatterns": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "target",
+    "dist",
+    ".next",
+    ".angular",
+    ".env",
+    "manifest.json"
+  ],
+  "files": [
+    ".env.example",
+    ".gitignore",
+    "cmd/server/main.go",
+    "cmd/server/main_test.go",
+    "go.mod",
+    "internal/config/config.go",
+    "internal/health/handler.go",
+    "internal/health/handler_test.go"
+  ]
+}

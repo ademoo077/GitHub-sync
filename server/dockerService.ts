@@ -1399,19 +1399,50 @@ EXPOSE 8080
 HEALTHCHECK --interval=20s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:8080/actuator/health || exit 1
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
 `;
+    case 'react-vite':
+    case 'vue-vite':
+    case 'angular-spa':
+      return `# syntax=docker/dockerfile:1.7
+FROM node:26-alpine AS builder
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+COPY . .
+RUN npm run build
+
+FROM nginx:1.27-alpine AS runner
+WORKDIR /usr/share/nginx/html
+RUN rm -rf /usr/share/nginx/html/* \\
+  && printf 'server {\\n  listen 8080;\\n  server_name _;\\n  root /usr/share/nginx/html;\\n  index index.html;\\n  location = /health { access_log off; return 200 "{\\"status\\":\\"ok\\"}"; add_header Content-Type application/json; }\\n  location / { try_files $uri $uri/ /index.html; }\\n}\\n' > /etc/nginx/conf.d/default.conf \\
+  && touch /var/run/nginx.pid \\
+  && chown -R 1000:1000 /usr/share/nginx/html /var/cache/nginx /var/log/nginx /etc/nginx/conf.d /var/run/nginx.pid
+COPY --from=builder --chown=1000:1000 /app/dist ./
+USER 1000:1000
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=4s --retries=3 CMD wget -qO- http://127.0.0.1:8080/health || exit 1
+CMD ["nginx", "-g", "daemon off;"]
+`;
     case 'laravel-php':
     default:
       return `# syntax=docker/dockerfile:1.7
 FROM composer:2 AS composer_bin
 
+FROM node:26-alpine AS frontend_builder
+WORKDIR /app
+COPY package.json package-lock.json* vite.config.* ./
+COPY resources ./resources
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi \\
+  && npm run build
+
 FROM php:8.5-fpm-alpine AS runner
 WORKDIR /var/www/html
-RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev postgresql-dev linux-headers zip unzip curl \\
-  && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath opcache pcntl exif
+RUN apk add --no-cache libpng-dev oniguruma-dev libxml2-dev postgresql-dev icu-dev libzip-dev linux-headers zip unzip curl \\
+  && docker-php-ext-install pdo_mysql pdo_pgsql mbstring bcmath opcache pcntl exif intl zip
 COPY --from=composer_bin /usr/bin/composer /usr/bin/composer
 COPY . .
+COPY --from=frontend_builder /app/public/build ./public/build
 RUN composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist \\
-  && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache \\
+  && mkdir -p storage/app/private storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/testing storage/framework/views storage/logs bootstrap/cache \\
   && chown -R 1000:1000 /var/www/html
 USER 1000:1000
 EXPOSE 9000
@@ -1430,6 +1461,7 @@ async function detectRepoStackPreset(repoDir: string): Promise<string> {
   if (await exists('go.mod')) return 'go-microservice';
   if (await exists('pom.xml')) return 'java-springboot';
   if (await exists('composer.json')) return 'laravel-php';
+  if (await exists('angular.json')) return 'angular-spa';
   if (await exists('requirements.txt') || (await exists('pyproject.toml'))) return 'python-fastapi';
   if (
     (await exists('next.config.ts')) ||
@@ -1437,6 +1469,11 @@ async function detectRepoStackPreset(repoDir: string): Promise<string> {
     (await exists('next.config.js'))
   ) {
     return 'nextjs-node';
+  }
+  if (await exists('package.json')) {
+    const pkg = await fs.readFile(path.join(repoDir, 'package.json'), 'utf-8').catch(() => '');
+    if (pkg.includes('"vue"')) return 'vue-vite';
+    if (pkg.includes('"react"') && !pkg.includes('@nestjs/core')) return 'react-vite';
   }
   return 'nestjs';
 }

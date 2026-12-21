@@ -6,6 +6,10 @@ import type {
   BackupScheduleFreq,
   BackupTarget,
   BackupTargetType,
+  ComponentCatalogItem,
+  ComponentCredentials,
+  ComponentEnvironment,
+  ComponentType,
   ContainerExecResult,
   ContainerUpsertInput,
   DbConsoleEngine,
@@ -44,13 +48,22 @@ import type {
   PlatformDeploymentRecord,
   PostPullAction,
   PreviewEnvironmentRecord,
+  Project,
+  ProjectComponentView,
+  ProjectWithCounts,
   ProvisioningPipelineRun,
   ProxyConfigTestResult,
   ProxyRouteItem,
+  RepoCreationDefaults,
+  RepoCreationProgressEvent,
   RepoFileEntry,
+  RepoKind,
+  RepoQuickstart,
   RepoStatusDetail,
   RepoWorkflowState,
   RuntimeHardeningReportItem,
+  ScaffoldDiffReport,
+  ScaffoldRepairResult,
   SecopsOverviewResponse,
   SecopsProjectRequest,
   SecopsSecurityPolicy,
@@ -188,7 +201,99 @@ export const api = {
   deleteTeamUser: (id: string) =>
     request<{ ok: boolean }>(`/api/auth/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  listProjects: () => request<{ projects: ProjectWithCounts[] }>('/api/projects'),
+
+  getProject: (id: string) =>
+    request<{
+      project: ProjectWithCounts;
+      repos: RepoStatusDetail[];
+      backend: RepoStatusDetail[];
+      frontend: RepoStatusDetail[];
+    }>(`/api/projects/${encodeURIComponent(id)}`),
+
+  createProject: (payload: { name: string; description?: string }) =>
+    request<{ project: Project }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateProject: (id: string, patch: { name?: string; description?: string }) =>
+    request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  moveRepoToProject: (repoId: string, projectId: string) =>
+    request<{ repoId: string; projectId: string; kind: RepoKind }>(
+      `/api/repos/${encodeURIComponent(repoId)}/project`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ projectId }),
+      }
+    ),
+
+  // Project Components (PostgreSQL 18, Redis 8.2, Garage S3)
+  getComponentCatalog: () =>
+    request<{ catalog: ComponentCatalogItem[] }>('/api/components/catalog'),
+
+  listProjectComponents: (projectId: string) =>
+    request<{ components: ProjectComponentView[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/components`
+    ),
+
+  createProjectComponent: (
+    projectId: string,
+    payload: { type: ComponentType; name: string; environment: ComponentEnvironment }
+  ) =>
+    request<{ component: ProjectComponentView; credentials: ComponentCredentials }>(
+      `/api/projects/${encodeURIComponent(projectId)}/components`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  revealComponentCredentials: (componentId: string) =>
+    request<{ component: ProjectComponentView; credentials: ComponentCredentials }>(
+      `/api/components/${encodeURIComponent(componentId)}/credentials`,
+      { method: 'POST' }
+    ),
+
+  getComponentCompose: (componentId: string) =>
+    request<{ component: ProjectComponentView; composeYaml: string }>(
+      `/api/components/${encodeURIComponent(componentId)}/compose`
+    ),
+
+  restartComponent: (componentId: string) =>
+    request<{ component: ProjectComponentView }>(
+      `/api/components/${encodeURIComponent(componentId)}/restart`,
+      { method: 'POST' }
+    ),
+
+  regenerateComponentCredentials: (componentId: string) =>
+    request<{ component: ProjectComponentView; credentials: ComponentCredentials }>(
+      `/api/components/${encodeURIComponent(componentId)}/regenerate`,
+      { method: 'POST' }
+    ),
+
+  deleteComponent: (componentId: string, confirmName: string) =>
+    request<{ ok: boolean; backupPath: string }>(
+      `/api/components/${encodeURIComponent(componentId)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmName }),
+      }
+    ),
+
   listRepos: () => request<{ repos: RepoStatusDetail[] }>('/api/repos'),
+
+  getRepoCreationDefaults: () =>
+    request<RepoCreationDefaults>('/api/repos/creation-defaults'),
 
   getGithubStatus: () => request<GithubConfigStatus>('/api/repos/github-status'),
 
@@ -240,7 +345,106 @@ export const api = {
     org?: string;
     branch?: string;
     token?: string;
-  }) => request<{ repo: RepoStatusDetail }>('/api/repos', { method: 'POST', body: JSON.stringify(payload) }),
+    templateId?: string;
+    projectId?: string;
+    kind?: RepoKind;
+  }) =>
+    request<{ repo: RepoStatusDetail; quickstart?: RepoQuickstart }>('/api/repos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createRepoStream: async (
+    payload: {
+      mode: 'github' | 'github-create' | 'sandbox';
+      name?: string;
+      remoteUrl?: string;
+      githubRepoName?: string;
+      description?: string;
+      privateRepo?: boolean;
+      org?: string;
+      branch?: string;
+      token?: string;
+      templateId?: string;
+      projectId?: string;
+      kind?: RepoKind;
+    },
+    onEvent: (event: RepoCreationProgressEvent) => void
+  ): Promise<{ repo: RepoStatusDetail; quickstart: RepoQuickstart }> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (inMemoryAuthToken) {
+      headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+    }
+    const res = await fetch('/api/repos/create-stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401) {
+      inMemoryAuthToken = null;
+      unauthorizedHandler?.();
+      throw new Error('Session expirée. Veuillez vous reconnecter.');
+    }
+    if (!res.ok || !res.body) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Erreur HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalRepo: RepoStatusDetail | null = null;
+    let finalQuickstart: RepoQuickstart | null = null;
+    let finalError: string | null = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() || '';
+      for (const frame of frames) {
+        const line = frame.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line.slice(6)) as RepoCreationProgressEvent;
+          onEvent(ev);
+          if (ev.step === 'done') {
+            if (ev.status === 'failed') {
+              finalError = ev.error || 'Échec de la création du dépôt.';
+            } else if (ev.repo && ev.quickstart) {
+              finalRepo = ev.repo;
+              finalQuickstart = ev.quickstart;
+            }
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      }
+    }
+
+    if (finalError) throw new Error(finalError);
+    if (!finalRepo || !finalQuickstart) {
+      throw new Error('Flux de création interrompu avant la fin.');
+    }
+    return { repo: finalRepo, quickstart: finalQuickstart };
+  },
+
+  getScaffoldDiff: (id: string, templateId?: string) => {
+    const qs = templateId ? `?templateId=${encodeURIComponent(templateId)}` : '';
+    return request<ScaffoldDiffReport>(`/api/repos/${encodeURIComponent(id)}/scaffold-diff${qs}`);
+  },
+
+  repairScaffold: (id: string, payload?: { templateId?: string; baseBranch?: string }) =>
+    request<ScaffoldRepairResult>(`/api/repos/${encodeURIComponent(id)}/scaffold-repair`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  completeBranches: (id: string) =>
+    request<{ status: RepoStatusDetail }>(`/api/repos/${encodeURIComponent(id)}/complete-branches`, {
+      method: 'POST',
+    }),
 
   linkRepoToGithub: (
     id: string,

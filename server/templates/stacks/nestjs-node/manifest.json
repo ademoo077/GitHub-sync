@@ -1,0 +1,43 @@
+{
+  "id": "nestjs-node",
+  "name": "NestJS 12.7 / API TypeScript",
+  "kind": "backend",
+  "source": "@nestjs/cli new",
+  "version": "12.7.3",
+  "dockerImage": "node:26.15.1-alpine",
+  "generatorCommand": "npx --yes @nestjs/cli@12.7.3 new app --package-manager npm --skip-git --skip-install --strict",
+  "generatedAt": "2026-12-21T09:02:34.373Z",
+  "generationMode": "offline-snapshot",
+  "needsDockerRefresh": true,
+  "excludedPatterns": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "target",
+    "dist",
+    ".next",
+    ".angular",
+    ".env",
+    "manifest.json"
+  ],
+  "files": [
+    ".env.example",
+    ".gitignore",
+    ".prettierrc",
+    "nest-cli.json",
+    "package.json",
+    "prisma/schema.prisma",
+    "src/app.controller.ts",
+    "src/app.module.ts",
+    "src/app.service.ts",
+    "src/dto/echo.dto.ts",
+    "src/health/health.controller.ts",
+    "src/main.ts",
+    "test/health.test.mjs",
+    "tsconfig.build.json",
+    "tsconfig.json"
+  ]
+}

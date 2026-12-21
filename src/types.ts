@@ -13,6 +13,79 @@ export interface SyncPolicy {
   linkedContainers: string[];
 }
 
+export type RepoKind = 'backend' | 'frontend';
+
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  isSystem?: boolean;
+}
+
+export interface ProjectWithCounts extends Project {
+  repoCount: number;
+  backendCount: number;
+  frontendCount: number;
+}
+
+export interface RepoCreationTemplateOption {
+  id: string;
+  kind: RepoKind;
+  name: string;
+  shortName?: string;
+  stackLabel: string;
+  defaultPort: number;
+  description?: string;
+  runtimeImage?: string;
+  recommendedCpu?: string;
+  recommendedMemoryMb?: number;
+  targetArchitectures?: string[];
+  healthPath?: string;
+  technologies?: string[];
+}
+
+export interface RepoCreationDefaults {
+  githubReady: boolean;
+  defaultOrg: string | null;
+  allowedKind: 'all' | 'backend' | 'frontend';
+  defaultProjectId: string;
+  templates: RepoCreationTemplateOption[];
+}
+
+export type RepoCreationStepKey =
+  | 'validate'
+  | 'github_repo'
+  | 'scaffold'
+  | 'branches'
+  | 'push_and_protect'
+  | 'done';
+
+export type RepoCreationStepStatus = 'pending' | 'running' | 'completed' | 'warning' | 'failed';
+
+export interface RepoQuickstart {
+  cloneUrl: string;
+  folderName: string;
+  defaultBranch: string;
+  prodBranch: string;
+  commands: string[];
+  envHint: string;
+  nextSteps: string[];
+}
+
+export interface RepoCreationProgressEvent {
+  step: RepoCreationStepKey;
+  status: Exclude<RepoCreationStepStatus, 'pending'>;
+  label: string;
+  detail?: string;
+  repo?: RepoStatusDetail;
+  quickstart?: RepoQuickstart;
+  error?: string;
+}
+
 export interface RepoSummary {
   id: string;
   name: string;
@@ -20,6 +93,10 @@ export interface RepoSummary {
   githubOwnerRepo: string | null;
   branch: string;
   isSandbox: boolean;
+  templateId?: string;
+  projectId?: string;
+  kind?: RepoKind;
+  branchSetup?: BranchSetupState;
   policy: SyncPolicy;
   createdAt: string;
   lastSyncAt: string | null;
@@ -27,6 +104,51 @@ export interface RepoSummary {
   workspaceFolder: string;
   workspacePath?: string;
   absoluteWorkspacePath?: string;
+}
+
+export interface BranchSetupState {
+  defaultBranch: string;
+  prodBranch: string;
+  stagingBranch: string;
+  hasMain: boolean;
+  hasDevelop: boolean;
+  mainPushed: boolean;
+  developPushed: boolean;
+  defaultBranchSet: boolean;
+  mainProtected: boolean;
+  pendingSteps: Array<'push_main' | 'push_develop' | 'set_default_branch' | 'protect_main'>;
+  warnings: string[];
+  updatedAt: string;
+}
+
+export interface ScaffoldDiffReport {
+  repoId: string;
+  repoName: string;
+  templateId: string;
+  templateName: string;
+  source: string;
+  manifestVersion: string;
+  generationMode: 'official-docker' | 'offline-snapshot';
+  needsDockerRefresh: boolean;
+  baseBranch: string;
+  totalFiles: number;
+  presentCount: number;
+  missingFiles: string[];
+  githubConfigured: boolean;
+}
+
+export interface ScaffoldRepairResult {
+  ok: boolean;
+  repoId: string;
+  templateId: string;
+  branch: string;
+  baseBranch: string;
+  addedFiles: string[];
+  commitHash: string | null;
+  pushed: boolean;
+  prUrl: string | null;
+  prNumber: number | null;
+  message: string;
 }
 
 export type GithubAuthMode = 'github-app' | 'fine-grained-pat' | 'classic-pat' | 'none';
@@ -1231,3 +1353,92 @@ export interface FrontendHubOverview {
     endpointCount: number;
   }>;
 }
+
+export type ComponentType = 'postgres' | 'redis' | 's3';
+export type ComponentEnvironment = 'staging' | 'production';
+export type ComponentStatus = 'running' | 'ready-compose' | 'stopped' | 'error';
+
+export interface ComponentCatalogItem {
+  type: ComponentType;
+  shortName: string;
+  engineLabel?: string;
+  image: string;
+  volumeMountPath: string;
+  cpuLimit: string;
+  memoryLimitMb: number;
+  healthcheckSummary: string;
+}
+
+export interface ProjectComponentView {
+  id: string;
+  projectId: string;
+  type: ComponentType;
+  name: string;
+  slug: string;
+  environment: ComponentEnvironment;
+  status: ComponentStatus;
+  runtimeMode: 'docker-live' | 'compose-ready';
+  host: string;
+  internalHost: string;
+  port: number;
+  internalPort: number;
+  secretRef: string;
+  engine: 'postgresql-18' | 'redis-8.2' | 'garage-s3';
+  image: string;
+  volumeName: string;
+  volumeMountPath: string;
+  networkName: string;
+  cpuLimit: string;
+  memoryLimitMb: number;
+  healthcheckSummary: string;
+  bucket?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  credentialsMasked: Record<string, string>;
+  permissions: {
+    canReveal: boolean;
+    canRestart: boolean;
+    canRegenerate: boolean;
+    canDelete: boolean;
+  };
+}
+
+export interface PostgresCredentials {
+  type: 'postgres';
+  host: string;
+  internalHost: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+  url: string;
+  internalUrl: string;
+  envBlock: string;
+}
+
+export interface RedisCredentials {
+  type: 'redis';
+  host: string;
+  internalHost: string;
+  port: number;
+  password: string;
+  url: string;
+  internalUrl: string;
+  envBlock: string;
+}
+
+export interface S3Credentials {
+  type: 's3';
+  endpoint: string;
+  internalEndpoint: string;
+  accessKey: string;
+  secretKey: string;
+  bucket: string;
+  region: string;
+  scopedToBucket: true;
+  envBlock: string;
+}
+
+export type ComponentCredentials = PostgresCredentials | RedisCredentials | S3Credentials;
+

@@ -190,10 +190,15 @@ export async function detectRepoStackHint(repoDir: string): Promise<{
   if ((await hasFile('next.config.mjs')) || (await hasFile('next.config.ts')) || (await hasFile('next.config.js'))) {
     return { templateId: 'nextjs-node', port: 3000, healthPath: '/api/health' };
   }
+  if (await hasFile('angular.json')) {
+    return { templateId: 'angular-spa', port: 8080, healthPath: '/health' };
+  }
   if (await hasFile('package.json')) {
     const pkg = await fs.readFile(path.join(repoDir, 'package.json'), 'utf-8').catch(() => '');
     if (pkg.includes('@nestjs/core')) return { templateId: 'nestjs-node', port: 3000, healthPath: '/health' };
     if (pkg.includes('"next"')) return { templateId: 'nextjs-node', port: 3000, healthPath: '/api/health' };
+    if (pkg.includes('"vue"')) return { templateId: 'vue-vite', port: 8080, healthPath: '/health' };
+    if (pkg.includes('"react"')) return { templateId: 'react-vite', port: 8080, healthPath: '/health' };
     return { templateId: 'nestjs-node', port: 3000, healthPath: '/health' };
   }
   if (await hasFile('requirements.txt')) {
@@ -213,6 +218,9 @@ function getCodeQlLanguageForTemplate(templateId: string): string | null {
   switch (templateId) {
     case 'nestjs-node':
     case 'nextjs-node':
+    case 'react-vite':
+    case 'vue-vite':
+    case 'angular-spa':
       return 'javascript-typescript';
     case 'python-fastapi':
       return 'python';
@@ -230,7 +238,13 @@ export function generateDependabotYaml(templateId: string): string {
     { ecosystem: 'github-actions', directory: '/' },
     { ecosystem: 'docker', directory: '/' },
   ];
-  if (templateId === 'nestjs-node' || templateId === 'nextjs-node') {
+  if (
+    templateId === 'nestjs-node' ||
+    templateId === 'nextjs-node' ||
+    templateId === 'react-vite' ||
+    templateId === 'vue-vite' ||
+    templateId === 'angular-spa'
+  ) {
     ecosystems.push({ ecosystem: 'npm', directory: '/' });
   } else if (templateId === 'laravel-php') {
     ecosystems.push({ ecosystem: 'composer', directory: '/' });
@@ -362,11 +376,11 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
 
   let testSteps = '';
   if (templateId === 'laravel-php') {
-    testSteps = `      - name: Setup PHP 8.4
+    testSteps = `      - name: Setup PHP 8.5
         uses: ${PINNED_GITHUB_ACTIONS.setupPhp}
         with:
-          php-version: "8.4"
-          extensions: pdo_mysql, pdo_pgsql, redis, mbstring, xml
+          php-version: "8.5"
+          extensions: pdo_mysql, pdo_pgsql, sqlite3, pdo_sqlite, redis, mbstring, xml, bcmath, intl, zip
           coverage: none
 
       - name: Setup Node.js 26 LTS
@@ -377,6 +391,8 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
       - name: Install Composer & NPM dependencies
         run: |
           composer install --no-interaction --prefer-dist --optimize-autoloader
+          if [ -f .env.example ] && [ ! -f .env ]; then cp .env.example .env; fi
+          php artisan key:generate --force
           if [ -f package.json ]; then
             if [ -f package-lock.json ]; then npm ci; else npm install; fi
             npm run build
@@ -419,6 +435,25 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
           npx tsc --noEmit
           npm run build
           npm test`;
+  } else if (
+    templateId === 'react-vite' ||
+    templateId === 'vue-vite' ||
+    templateId === 'angular-spa'
+  ) {
+    testSteps = `      - name: Setup Node.js 26 LTS
+        uses: ${PINNED_GITHUB_ACTIONS.setupNode}
+        with:
+          node-version: "26"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Lint, Typecheck, Build & Tests
+        run: |
+          npm run lint --if-present
+          npm run build
+          npm test --if-present`;
   } else if (templateId === 'python-fastapi') {
     testSteps = `      - name: Setup Python 3.15
         uses: ${PINNED_GITHUB_ACTIONS.setupPython}
@@ -487,14 +522,20 @@ export function generateCiCdWorkflowYaml(opts: WorkflowGenerationOptions): strin
   # Note CodeQL : le langage de ce template (${templateId}) n'est pas supporté nativement par GitHub CodeQL.
 `;
 
+  const prodBranch = branch === 'develop' ? 'main' : branch;
+  const pushBranches = Array.from(new Set([prodBranch, 'develop']));
+  const pushBranchListYaml = pushBranches.map((b) => `      - "${b}"`).join('\n');
+
   return `# Pipeline CI/CD, Sécurité SecOps & Previews automatisé — Généré par SecOps & Git Sync (Wilaya d'Alger)
 name: CI-CD & PR Previews (${slug})
 
 on:
   push:
     branches:
-      - "${branch}"
+${pushBranchListYaml}
   pull_request:
+    branches:
+${pushBranchListYaml}
     types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
@@ -614,16 +655,16 @@ ${codeqlJob}
         uses: ${PINNED_GITHUB_ACTIONS.dockerBuildPush}
         with:
           context: .
-          push: \${{ github.event_name == 'push' && github.ref == 'refs/heads/${branch}' }}
-          load: \${{ github.event_name != 'push' || github.ref != 'refs/heads/${branch}' }}
+          push: \${{ github.event_name == 'push' && (github.ref == 'refs/heads/${prodBranch}' || github.ref == 'refs/heads/develop') }}
+          load: \${{ github.event_name != 'push' || (github.ref != 'refs/heads/${prodBranch}' && github.ref != 'refs/heads/develop') }}
           tags: |
             ghcr.io/\${{ github.repository }}:\${{ github.sha }}
-            ghcr.io/\${{ github.repository }}:latest
+            ghcr.io/\${{ github.repository }}:\${{ github.ref == 'refs/heads/${prodBranch}' && 'latest' || 'staging' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Scan Image Conteneur (Trivy CRITICAL)
-        if: github.event_name != 'push' || github.ref != 'refs/heads/${branch}'
+        if: github.event_name != 'push' || (github.ref != 'refs/heads/${prodBranch}' && github.ref != 'refs/heads/develop')
         uses: ${PINNED_GITHUB_ACTIONS.trivy}
         with:
           scan-type: image
@@ -726,8 +767,48 @@ ${codeqlJob}
             -H "X-Hub-Signature-256: sha256=$SIG" \\
             -d "$PAYLOAD"
 
+  deploy-staging:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    name: Déploiement Staging (staging.${baseDomain})
+    needs: docker-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HAS_STAGING_SSH: \${{ secrets.STAGING_SSH_HOST != '' && secrets.STAGING_SSH_KEY != '' }}
+      HAS_SECOPS_WEBHOOK: \${{ secrets.SECOPS_WEBHOOK_URL != '' && secrets.SECOPS_WEBHOOK_SECRET != '' }}
+    environment:
+      name: staging
+      url: https://staging.${baseDomain}
+    steps:
+      - name: Checkout source
+        uses: ${PINNED_GITHUB_ACTIONS.checkout}
+
+      - name: Déploiement SSH Staging si configuré
+        if: env.HAS_STAGING_SSH == 'true'
+        env:
+          SSH_HOST: \${{ secrets.STAGING_SSH_HOST }}
+          SSH_PORT: \${{ secrets.STAGING_SSH_PORT || '22' }}
+          SSH_USER: \${{ secrets.STAGING_SSH_USER || 'deploy' }}
+          SSH_KEY: \${{ secrets.STAGING_SSH_KEY }}
+          SSH_KNOWN_HOSTS: \${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Secret STAGING_SSH_KNOWN_HOSTS requis pour vérifier l'empreinte SSH de staging."
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\\n' "$SSH_KEY" > ~/.ssh/staging_ed25519
+          chmod 600 ~/.ssh/staging_ed25519
+          printf '%s\\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/staging_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -p $SSH_PORT"
+          REMOTE_DIR="/opt/secops-apps/staging-${slug}"
+          ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "mkdir -p '$REMOTE_DIR'"
+          tar --exclude=.git --exclude=node_modules --exclude=vendor -czf - . | ssh $SSH_OPTS "\${SSH_USER}@\${SSH_HOST}" "tar -xzf - -C '$REMOTE_DIR' && cd '$REMOTE_DIR' && docker compose -p 'staging-${slug}' up -d --build"
+
   deploy-production:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/${branch}'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/${prodBranch}'
     name: Déploiement Blue/Green Production (${baseDomain})
     needs: docker-build
     runs-on: ubuntu-latest

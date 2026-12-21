@@ -40,9 +40,11 @@ import {
   addRepo,
   bindManagedRepoGithubRemote,
   commitAndPushWorkspace,
+  completeBranchSetup,
   createGithubRepository,
   getRepoInternalContext,
 } from './gitService.ts';
+import { applyNonDestructiveStackAndOverlay } from './repositoryFactory.ts';
 import { listServerNodes, runRemoteSshCheck } from './nodesAndStorageService.ts';
 import {
   appendAuditLog,
@@ -50,7 +52,7 @@ import {
   transitionSecopsRequest,
   type SecopsActorRole,
 } from './secopsWorkflowService.ts';
-import { scaffoldStackFiles } from './templates/stackScaffolder.ts';
+import { buildTemplateEnvExample, scaffoldStackFiles } from './templates/stackScaffolder.ts';
 import { getTemplateById, type StackTemplateId } from './templates/stackTemplates.ts';
 
 const execFileAsync = promisify(execFile);
@@ -441,9 +443,19 @@ async function executePipelineSteps(
       Math.max(256, Number(run.config.memoryLimitMb) || template.recommendedMemoryMb)
     );
 
-    await fs.writeFile(
-      path.join(repoDir, 'docker-compose.yml'),
-      buildComposeFile({
+    const overlayRes = await applyNonDestructiveStackAndOverlay({
+      repoDir,
+      name: run.config.name,
+      slug,
+      domain,
+      template,
+      environment: run.config.environment,
+      branch: run.config.branch,
+      proxyEngine: run.config.proxyEngine,
+      containerPort: template.defaultPort,
+      hostPort: port,
+      healthPath: template.healthPath,
+      composeYaml: buildComposeFile({
         slug,
         template,
         domain,
@@ -456,100 +468,28 @@ async function executePipelineSteps(
         healthPath: template.healthPath,
         buildFromDockerfile: template.id !== 'postgres-redis',
       }),
-      'utf-8'
-    );
-
-    if (run.config.proxyEngine === 'nginx') {
-      await fs.writeFile(
-        path.join(repoDir, 'nginx.conf'),
-        buildNginxConf(domain, port, slug, 'blue'),
-        'utf-8'
-      );
-    } else {
-      await fs.writeFile(
-        path.join(repoDir, 'traefik.dynamic.yml'),
-        buildTraefikDynamicYaml(domain, port, slug, 'blue'),
-        'utf-8'
-      );
-    }
-
-    if (template.id !== 'postgres-redis') {
-      await fs.writeFile(
-        path.join(repoDir, 'docker-compose.green.yml'),
-        buildGreenOverrideCompose({
-          slug,
-          runtimeImage: template.runtimeImage,
-          port,
-          containerPort: template.defaultPort,
-          healthPath: template.healthPath,
-          cpuLimit,
-          memoryLimitMb,
-          hardenRuntime: run.config.hardenRuntime,
-        }),
-        'utf-8'
-      );
-    }
-
-    const workflowYaml = generateCiCdWorkflowYaml({
-      templateId: template.id,
-      slug,
-      domain,
-      port: template.defaultPort,
-      healthPath: template.healthPath,
-      proxyEngine: run.config.proxyEngine,
-      branch: run.config.branch,
-      previewDomainBase: domain,
+      greenComposeYaml:
+        template.id !== 'postgres-redis'
+          ? buildGreenOverrideCompose({
+              slug,
+              runtimeImage: template.runtimeImage,
+              port,
+              containerPort: template.defaultPort,
+              healthPath: template.healthPath,
+              cpuLimit,
+              memoryLimitMb,
+              hardenRuntime: run.config.hardenRuntime,
+            })
+          : undefined,
+      proxyConfigFilename: run.config.proxyEngine === 'nginx' ? 'nginx.conf' : 'traefik.dynamic.yml',
+      proxyConfigContent:
+        run.config.proxyEngine === 'nginx'
+          ? buildNginxConf(domain, port, slug, 'blue')
+          : buildTraefikDynamicYaml(domain, port, slug, 'blue'),
+      validateWorkflow: true,
     });
-
-    const wfEval = await validateWorkflowYamlContent(workflowYaml);
-    run.state.workflowValidationEngine = wfEval.engine;
-    if (!wfEval.valid) {
-      throw new Error(`Validation workflow CI/CD échouée : ${wfEval.errors.join(' | ')}`);
-    }
-
-    const wfDir = path.join(repoDir, '.github', 'workflows');
-    await fs.mkdir(wfDir, { recursive: true });
-    await fs.writeFile(path.join(wfDir, 'ci-cd.yml'), workflowYaml, 'utf-8');
-    await fs.writeFile(
-      path.join(repoDir, '.github', 'dependabot.yml'),
-      generateDependabotYaml(template.id),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(repoDir, 'Dockerfile'),
-      getDockerfilePreset(template.id === 'nestjs-node' ? 'nestjs' : template.id),
-      'utf-8'
-    );
-    await fs.writeFile(
-      path.join(repoDir, 'docker-bake.hcl'),
-      `group "default" {\n  targets = ["app"]\n}\n\ntarget "app" {\n  context    = "."\n  dockerfile = "Dockerfile"\n  platforms  = [${template.targetArchitectures.map((a) => `"${a}"`).join(', ')}]\n  tags       = ["${slug}:v1.0.0", "${slug}:latest"]\n}\n`,
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(repoDir, '.gitignore'),
-      `.env\n.env.*\n!.env.example\n*.pem\n*.key\nbackups/\nnode_modules/\nvendor/\n.venv/\ntarget/\n`,
-      'utf-8'
-    );
-    await fs.writeFile(
-      path.join(repoDir, '.env.example'),
-      `APP_ENV=${run.config.environment}\nAPP_DOMAIN=${domain}\nPORT=${template.defaultPort}\nHOST_PORT=${port}\nDB_HOST=db\nDB_NAME=${slug.replace(/-/g, '_')}_db\nDB_USER=app_user\nDB_PASSWORD=changeme_in_vault\n`,
-      'utf-8'
-    );
-    await fs.writeFile(
-      path.join(repoDir, 'SECURITY.md'),
-      `# Politique de Sécurité — ${run.config.name}\n\n- Non-root + cap_drop: ALL + no-new-privileges:true\n- Scans CI : CodeQL, Gitleaks, Trivy + SBOM CycloneDX\n`,
-      'utf-8'
-    );
-
-    const createdFiles = await scaffoldStackFiles({
-      repoDir,
-      name: run.config.name,
-      slug,
-      domain,
-      template,
-    });
+    run.state.workflowValidationEngine = overlayRes.workflowValidationEngine ?? null;
+    const createdFiles = overlayRes.createdFiles;
 
     if (run.config.installDependencies) {
       await tryInstallStackDependencies(repoDir, template.id);
@@ -569,7 +509,7 @@ async function executePipelineSteps(
     }
 
     return {
-      detail: `${createdFiles.length + 7} fichiers générés · Workflow validé (${wfEval.engine}) · Anti-fuites OK · ${localChecks.detail}`,
+      detail: `${createdFiles.length} fichiers générés · Workflow validé (${overlayRes.workflowValidationEngine || 'yaml'}) · Anti-fuites OK · ${localChecks.detail}`,
     };
   });
 
@@ -611,8 +551,14 @@ async function executePipelineSteps(
       );
     }
 
+    const synced = await completeBranchSetup(repoId).catch(() => null);
+    const branchNote =
+      synced?.repo.branchSetup?.warnings?.length
+        ? ` (${synced.repo.branchSetup.warnings.length} avertissement(s) branche)`
+        : ' (main + develop, défaut: develop)';
+
     return {
-      detail: `Dépôt ${run.state.githubOwnerRepo} créé & commit ${pushRes.commitHash || 'HEAD'} poussé sur ${run.config.branch}.`,
+      detail: `Dépôt ${run.state.githubOwnerRepo} créé & commit ${pushRes.commitHash || 'HEAD'} poussé${branchNote}.`,
     };
   });
 
@@ -742,7 +688,7 @@ async function executePipelineSteps(
 
     const prot = await applyRepoBranchProtection({
       ownerRepo,
-      branch: run.config.branch || 'main',
+      branch: 'main',
       requiredChecks: ['qualite-et-tests'],
       token,
     });

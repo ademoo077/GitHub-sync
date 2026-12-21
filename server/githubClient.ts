@@ -1040,10 +1040,35 @@ export async function applyRepoBranchProtection(opts: {
     );
     return { applied: true };
   } catch (err) {
-    if (err instanceof GithubApiError && (err.status === 403 || err.status === 404)) {
+    if (err instanceof GithubApiError && (err.status === 403 || err.status === 404 || err.status === 422)) {
       return {
         applied: false,
-        warning: `Protection de branche non appliquée (${err.rawMessage || 'GitHub Free sur dépôt privé ne permet pas la protection API'}). CODEOWNERS reste versionné dans le dépôt.`,
+        warning: `Protection de branche non appliquée sur "${opts.branch}" (HTTP ${err.status} : ${err.rawMessage || 'plan GitHub gratuit sur dépôt privé ou droits administration manquants'}). CODEOWNERS reste versionné dans le dépôt.`,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function setGithubDefaultBranch(opts: {
+  ownerRepo: string;
+  branch: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ applied: boolean; warning?: string }> {
+  try {
+    await githubRequest(`/repos/${opts.ownerRepo}`, {
+      method: 'PATCH',
+      token: opts.token,
+      body: { default_branch: opts.branch },
+      fetchImpl: opts.fetchImpl,
+    });
+    return { applied: true };
+  } catch (err) {
+    if (err instanceof GithubApiError && (err.status === 403 || err.status === 404 || err.status === 422)) {
+      return {
+        applied: false,
+        warning: `Branche par défaut "${opts.branch}" non définie sur GitHub (HTTP ${err.status} : ${err.rawMessage || 'droits insuffisants'}). Vous pouvez relancer l’étape plus tard.`,
       };
     }
     throw err;
