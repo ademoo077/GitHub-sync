@@ -146,13 +146,16 @@ export function DeleteProjectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-project-title"
     >
-      <div className="fixed inset-0" onClick={() => !submitting && onClose()} />
-      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] shadow-2xl">
+      <div
+        className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs fade-in"
+        onClick={() => !submitting && onClose()}
+      />
+      <div className="modal-enter relative w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] shadow-2xl">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-3 sticky top-0 bg-white dark:bg-[#0C121D] z-10">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-center justify-center shrink-0">
@@ -163,7 +166,7 @@ export function DeleteProjectModal({
                 id="delete-project-title"
                 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate"
               >
-                Supprimer le projet · {projectName}
+                {target?.mode === 'repo' ? 'Supprimer le dépôt' : 'Supprimer le projet'} · {projectName}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 Choisissez exactement quelles ressources nettoyer

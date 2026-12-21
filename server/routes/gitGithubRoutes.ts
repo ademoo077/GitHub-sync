@@ -14,8 +14,10 @@ import {
   getSafeRepoCreationDefaults,
   getSyncLogs,
   linkRepoToGithub,
+  listAccessibleGithubOrgRepos,
   listRepoFiles,
   listReposWithStatus,
+  parseGithubOwnerRepo,
   pullFromGithub,
   pushToGithub,
   readRepoFile,
@@ -39,6 +41,7 @@ import {
   DEFAULT_PROJECT_ID,
   getEffectiveRepoKind,
   getProjectDetail,
+  listProjects,
   resolveRepoKind,
 } from '../projectService.ts';
 import {
@@ -101,17 +104,40 @@ export function createGitGithubRouter(): express.Router {
       await getProjectDetail(projectId);
     }
 
-    // For non-lead developers, enforce private GitHub repos in the configured default org,
-    // never accept caller-supplied tokens, org overrides, or public visibility flags.
+    // For non-lead developers, allow creating private repos in the default org AND importing
+    // existing repos belonging to the default org, while never accepting caller-supplied tokens,
+    // org overrides, or public visibility flags.
     const defaults = await getSafeRepoCreationDefaults();
-    if (!isLead && rawMode === 'github-create' && !defaults.githubReady) {
+    if (!isLead && (rawMode === 'github-create' || rawMode === 'github') && !defaults.githubReady) {
       throw new Error(
-        'La publication GitHub automatique n’est pas encore activée par le Responsable SecOps.'
+        'La connexion GitHub n’est pas encore activée par le Responsable SecOps.'
       );
     }
 
-    const effectiveMode =
-      !isLead && rawMode === 'github' ? 'sandbox' : rawMode;
+    const effectiveMode = rawMode;
+    const rawRemoteUrl = typeof body.remoteUrl === 'string' ? body.remoteUrl.trim() : '';
+    let safeRemoteUrl: string | undefined = undefined;
+
+    if (effectiveMode === 'github') {
+      const ownerRepo = parseGithubOwnerRepo(rawRemoteUrl);
+      if (!ownerRepo) {
+        throw new Error(
+          'URL ou identifiant GitHub invalide (attendu : organisation/depot ou https://github.com/organisation/depot).'
+        );
+      }
+      if (!isLead && defaults.defaultOrg) {
+        const owner = ownerRepo.split('/')[0] || '';
+        if (owner.toLowerCase() !== defaults.defaultOrg.toLowerCase()) {
+          const err = new Error(
+            `Permission refusée : vous pouvez uniquement importer des dépôts de l’organisation @${defaults.defaultOrg}.`
+          ) as Error & { statusCode?: number };
+          err.statusCode = 403;
+          throw err;
+        }
+      }
+      safeRemoteUrl = ownerRepo;
+    }
+
     const rawName = typeof body.name === 'string' ? body.name.trim() : '';
     const rawGithubName = typeof body.githubRepoName === 'string' ? body.githubRepoName.trim() : '';
 
@@ -120,7 +146,7 @@ export function createGitGithubRouter(): express.Router {
       payload: {
         mode: effectiveMode,
         name: rawName || rawGithubName || undefined,
-        remoteUrl: isLead && typeof body.remoteUrl === 'string' ? body.remoteUrl.trim() : undefined,
+        remoteUrl: effectiveMode === 'github' ? safeRemoteUrl : undefined,
         githubRepoName:
           effectiveMode === 'github-create' ? rawGithubName || rawName || undefined : undefined,
         description:
@@ -131,10 +157,10 @@ export function createGitGithubRouter(): express.Router {
             ? body.org.trim() || undefined
             : undefined
           : defaults.defaultOrg || undefined,
-        branch: isLead && typeof body.branch === 'string' ? body.branch.trim() || undefined : undefined,
+        branch: typeof body.branch === 'string' ? body.branch.trim() || undefined : undefined,
         token: isLead && typeof body.token === 'string' ? body.token.trim() || undefined : undefined,
         templateId:
-          typeof body.templateId === 'string' && body.templateId.trim()
+          effectiveMode !== 'github' && typeof body.templateId === 'string' && body.templateId.trim()
             ? body.templateId.trim()
             : undefined,
         projectId,
@@ -144,6 +170,37 @@ export function createGitGithubRouter(): express.Router {
       },
     };
   }
+
+  // Read-only catalog of GitHub organization repositories accessible via server credentials.
+  // Available to ALL authenticated roles (secops-lead, backend-dev, frontend-dev).
+  router.get('/api/repos/org-catalog', async (req, res) => {
+    const authReq = req as AuthRequest;
+    const isLead = authReq.authRole === 'secops-lead';
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const orgOverride =
+        isLead && typeof req.query.org === 'string' && req.query.org.trim()
+          ? req.query.org.trim()
+          : undefined;
+      const [catalog, projects] = await Promise.all([
+        listAccessibleGithubOrgRepos({ query: q, orgOverride }),
+        listProjects().catch(() => []),
+      ]);
+      const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+      const repos = catalog.repos.map((r) => ({
+        ...r,
+        existingProjectName: r.existingProjectId ? projectNameById.get(r.existingProjectId) : undefined,
+      }));
+      res.json({
+        githubReady: catalog.githubReady,
+        org: catalog.org,
+        source: catalog.source,
+        repos,
+      });
+    } catch (err) {
+      sendSafeError(res, err, 'Impossible de charger les dépôts de l’organisation GitHub', 400);
+    }
+  });
 
   router.get('/api/repos/creation-defaults', async (req, res) => {
     const authReq = req as AuthRequest;
@@ -193,7 +250,9 @@ export function createGitGithubRouter(): express.Router {
         detail:
           payload.mode === 'github-create'
             ? `Dépôt privé · ${payload.org ? `Org ${payload.org}` : 'Compte par défaut'}`
-            : `Mode ${payload.mode}`,
+            : payload.mode === 'github'
+              ? `Import depuis GitHub · ${payload.remoteUrl}`
+              : `Mode ${payload.mode}`,
       });
 
       const repo = await createRepository({

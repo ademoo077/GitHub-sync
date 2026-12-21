@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ChevronRight,
   Folder,
+  FolderOpen,
   FolderPlus,
+  Layers,
+  Monitor,
   Pencil,
   Plus,
   Search,
+  Server,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -13,6 +19,7 @@ import { api } from '../api';
 import type { OperatorRole, ProjectWithCounts, RepoStatusDetail } from '../types';
 import { ProjectComponentsSection } from './ProjectComponentsSection';
 import { ProjectRepoCard } from './ProjectRepoCard';
+import { StackLogoSvg } from './StackLogoSvg';
 
 interface ProjectsWorkspaceViewProps {
   projects: ProjectWithCounts[];
@@ -46,6 +53,7 @@ export function ProjectsWorkspaceView({
   onNotify,
 }: ProjectsWorkspaceViewProps) {
   const [search, setSearch] = useState('');
+  const [projectFilter, setProjectFilter] = useState<'all' | 'populated' | 'empty'>('all');
   const [projectDialogMode, setProjectDialogMode] = useState<'create' | 'rename' | null>(null);
   const [dialogName, setDialogName] = useState('');
   const [dialogDesc, setDialogDesc] = useState('');
@@ -54,12 +62,37 @@ export function ProjectsWorkspaceView({
   const [dialogError, setDialogError] = useState<string | null>(null);
 
   const isSecOpsLead = userRole === 'secops-lead';
-  const canCreateBackend = userRole === 'secops-lead' || userRole === 'backend-dev';
-  const canCreateFrontend = userRole === 'secops-lead' || userRole === 'frontend-dev';
+  const isFrontendDev = userRole === 'frontend-dev';
+  const isBackendDev = userRole === 'backend-dev';
 
   const activeProject = useMemo(
     () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
     [projects, selectedProjectId]
+  );
+
+  // Map each project ID to unique stack template IDs for quick visual previews on project cards
+  const projectStackLogos = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const r of repos) {
+      const pid = r.repo.projectId || DEFAULT_PROJECT_ID;
+      const logoId = r.repo.templateId || (r.repo.kind === 'frontend' ? 'react-vite' : 'nestjs-node');
+      const existing = map.get(pid);
+      if (!existing) {
+        map.set(pid, [logoId]);
+      } else if (!existing.includes(logoId)) {
+        existing.push(logoId);
+      }
+    }
+    return map;
+  }, [repos]);
+
+  const totalBackendCount = useMemo(
+    () => repos.filter((r) => (r.repo.kind || 'backend') === 'backend').length,
+    [repos]
+  );
+  const totalFrontendCount = useMemo(
+    () => repos.filter((r) => r.repo.kind === 'frontend').length,
+    [repos]
   );
 
   useEffect(() => {
@@ -73,14 +106,17 @@ export function ProjectsWorkspaceView({
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) =>
+    return projects.filter((p) => {
+      if (projectFilter === 'populated' && p.repoCount === 0) return false;
+      if (projectFilter === 'empty' && p.repoCount > 0) return false;
+      if (!q) return true;
+      return (
         p.name.toLowerCase().includes(q) ||
         p.slug.toLowerCase().includes(q) ||
         (p.description || '').toLowerCase().includes(q)
-    );
-  }, [projects, search]);
+      );
+    });
+  }, [projectFilter, projects, search]);
 
   const projectRepos = useMemo(() => {
     if (!activeProject) return [];
@@ -99,6 +135,17 @@ export function ProjectsWorkspaceView({
 
   const backendRepos = projectRepos.filter((r) => (r.repo.kind || 'backend') === 'backend');
   const frontendRepos = projectRepos.filter((r) => r.repo.kind === 'frontend');
+
+  const roleAccent = isFrontendDev ? 'violet' : 'cyan';
+  const roleLabel = isSecOpsLead
+    ? 'SecOps Lead'
+    : isFrontendDev
+      ? isAr
+        ? 'مطوّر Frontend'
+        : 'Profil Frontend'
+      : isAr
+        ? 'مطوّر Backend'
+        : 'Profil Backend';
 
   const openCreateDialog = () => {
     setDialogTarget(null);
@@ -198,52 +245,82 @@ export function ProjectsWorkspaceView({
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb & Header */}
+      {/* Header & Contextual Navigation */}
       <div className="space-y-3">
-        <nav
-          aria-label={isAr ? 'مسار التنقل' : 'Fil d’Ariane'}
-          className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
-        >
+        {activeProject && (
           <button
             type="button"
             onClick={() => {
               setSearch('');
               onSelectProject(null);
             }}
-            className={`hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 rounded ${
-              !activeProject ? 'font-medium text-slate-900 dark:text-slate-100' : ''
-            }`}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 rounded"
           >
-            {isAr ? 'المشاريع' : 'Projets'}
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+            <span>{isAr ? 'العودة إلى المشاريع' : 'Retour aux projets'}</span>
           </button>
-          {activeProject && (
-            <>
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 rtl:rotate-180" aria-hidden="true" />
-              <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                {activeProject.name}
-              </span>
-            </>
-          )}
-        </nav>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-0.5 min-w-0">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-              {activeProject ? activeProject.name : isAr ? 'المشاريع' : 'Projets'}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {activeProject
-                ? activeProject.description ||
-                  (isAr
-                    ? `${activeProject.backendCount} خادم · ${activeProject.frontendCount} واجهة`
-                    : `${activeProject.backendCount} backend · ${activeProject.frontendCount} frontend`)
-                : isAr
-                  ? `${projects.length} مشاريع · ${repos.length} مستودعات`
-                  : `${projects.length} ${projects.length > 1 ? 'projets' : 'projet'} · ${repos.length} ${repos.length > 1 ? 'dépôts' : 'dépôt'}`}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                activeProject
+                  ? roleAccent === 'violet'
+                    ? 'bg-violet-50/80 dark:bg-violet-950/35 border-violet-200/80 dark:border-violet-900/60 text-violet-600 dark:text-violet-400'
+                    : 'bg-cyan-50/80 dark:bg-cyan-950/35 border-cyan-200/80 dark:border-cyan-900/60 text-cyan-600 dark:text-cyan-400'
+                  : 'bg-slate-100/90 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {activeProject ? (
+                <FolderOpen className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Layers className="w-5 h-5" aria-hidden="true" />
+              )}
+            </div>
+            <div className="space-y-0.5 min-w-0">
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                {activeProject ? activeProject.name : isAr ? 'المشاريع' : 'Projets'}
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {activeProject
+                  ? activeProject.description ||
+                    (isAr
+                      ? 'نظرة عامة على مستودعات الخادم والواجهة والمكونات'
+                      : 'Dépôts backend, frontend et composants du projet')
+                  : isAr
+                    ? 'مساحة موحّدة لتنظيم مستودعات Backend و Frontend'
+                    : 'Espace unifié des dossiers projets, APIs backend et interfaces frontend'}
+              </p>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {!activeProject && projects.length > 0 && (
+              <div className="inline-flex items-center gap-0.5 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800 rounded-lg">
+                {(
+                  [
+                    ['all', isAr ? 'الكل' : 'Tous'],
+                    ['populated', isAr ? 'بها مستودعات' : 'Avec dépôts'],
+                    ['empty', isAr ? 'فارغة' : 'Vides'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setProjectFilter(key)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      projectFilter === key
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="relative">
               <Search
                 aria-hidden="true"
@@ -304,206 +381,352 @@ export function ProjectsWorkspaceView({
 
       {/* View 1: Projects Grid */}
       {!activeProject ? (
-        filteredProjects.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] px-6 py-12 text-center space-y-3">
-            <Folder className="w-8 h-8 text-slate-400 mx-auto" />
-            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-              {search.trim()
-                ? isAr
-                  ? 'لا توجد مشاريع مطابقة'
-                  : 'Aucun projet ne correspond à votre recherche'
-                : isAr
-                  ? 'لا توجد مشاريع بعد'
-                  : 'Aucun projet pour le moment'}
+        <>
+          {projects.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+              <div className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                <Folder className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+                <span className="font-semibold tabular-nums">{projects.length}</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {isAr ? 'مشاريع' : projects.length > 1 ? 'projets' : 'projet'}
+                </span>
+              </div>
+              <span className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+              <div className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                <span className="font-semibold tabular-nums">{totalBackendCount}</span>
+                <span className="text-slate-500 dark:text-slate-400">Backend</span>
+              </div>
+              <span className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+              <div className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+                <span className="font-semibold tabular-nums">{totalFrontendCount}</span>
+                <span className="text-slate-500 dark:text-slate-400">Frontend</span>
+              </div>
+              <div className="ms-auto inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+                {isSecOpsLead ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                ) : isFrontendDev ? (
+                  <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                )}
+                <span>{roleLabel}</span>
+              </div>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isAr
-                ? 'أنشئ مشروعاً لتجميع مستودعات الخادم والواجهة معاً.'
-                : 'Créez un dossier projet pour regrouper vos dépôts backend et frontend.'}
-            </p>
-            <button
-              type="button"
-              onClick={openCreateDialog}
-              className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              {isAr ? 'إنشاء أول مشروع' : 'Créer un projet'}
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredProjects.map((proj) => (
-              <div
-                key={proj.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-5 flex flex-col justify-between gap-4 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+          )}
+
+          {filteredProjects.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] px-6 py-12 text-center space-y-3">
+              <Folder className="w-8 h-8 text-slate-400 mx-auto" />
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {search.trim()
+                  ? isAr
+                    ? 'لا توجد مشاريع مطابقة'
+                    : 'Aucun projet ne correspond à votre recherche'
+                  : isAr
+                    ? 'لا توجد مشاريع بعد'
+                    : 'Aucun projet pour le moment'}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? 'أنشئ مشروعاً لتجميع مستودعات الخادم والواجهة معاً.'
+                  : 'Créez un dossier projet pour regrouper vos dépôts backend et frontend.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (search.trim() || projectFilter !== 'all') {
+                    setSearch('');
+                    setProjectFilter('all');
+                  } else {
+                    openCreateDialog();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <div className="space-y-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearch('');
-                      onSelectProject(proj.id);
-                    }}
-                    className="w-full text-start flex items-center justify-between gap-2 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 rounded"
+                {search.trim() || projectFilter !== 'all' ? (
+                  <span>{isAr ? 'إعادة ضبط البحث' : 'Réinitialiser les filtres'}</span>
+                ) : (
+                  <>
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'إنشاء أول مشروع' : 'Créer un projet'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredProjects.map((proj) => {
+                const logos = projectStackLogos.get(proj.id) || [];
+                const visibleLogos = logos.slice(0, 5);
+                const extraLogos = Math.max(0, logos.length - visibleLogos.length);
+                return (
+                  <div
+                    key={proj.id}
+                    className={`group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-5 flex flex-col justify-between gap-4 transition-colors ${
+                      isFrontendDev
+                        ? 'hover:border-violet-400/70 dark:hover:border-violet-500/50'
+                        : 'hover:border-cyan-400/70 dark:hover:border-cyan-500/50'
+                    }`}
                   >
-                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-cyan-700 dark:group-hover:text-cyan-400 truncate">
-                      {proj.name}
-                    </span>
-                    <ChevronRight
-                      aria-hidden="true"
-                      className="w-4 h-4 text-slate-400 group-hover:text-cyan-600 shrink-0 rtl:rotate-180"
-                    />
-                  </button>
-                  {proj.description && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                      {proj.description}
-                    </p>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        onSelectProject(proj.id);
+                      }}
+                      className="w-full text-start space-y-3 min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 rounded-lg"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div
+                          className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                            proj.repoCount > 0
+                              ? isFrontendDev
+                                ? 'bg-violet-50/80 dark:bg-violet-950/35 border-violet-200/70 dark:border-violet-900/50 text-violet-600 dark:text-violet-400'
+                                : 'bg-cyan-50/80 dark:bg-cyan-950/35 border-cyan-200/70 dark:border-cyan-900/50 text-cyan-600 dark:text-cyan-400'
+                              : 'bg-slate-50 dark:bg-[#06090F] border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          <Folder className="w-5 h-5" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0 flex-1 pt-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold text-slate-900 dark:text-slate-100 truncate ${
+                                isFrontendDev
+                                  ? 'group-hover:text-violet-700 dark:group-hover:text-violet-300'
+                                  : 'group-hover:text-cyan-700 dark:group-hover:text-cyan-400'
+                              }`}
+                            >
+                              {proj.name}
+                            </span>
+                            <ChevronRight
+                              aria-hidden="true"
+                              className={`w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180 transition-transform group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5 ${
+                                isFrontendDev
+                                  ? 'group-hover:text-violet-600 dark:group-hover:text-violet-400'
+                                  : 'group-hover:text-cyan-600 dark:group-hover:text-cyan-400'
+                              }`}
+                            />
+                          </div>
+                          {proj.description ? (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">
+                              {proj.description}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1 font-mono truncate">
+                              /{proj.slug}
+                            </p>
+                          )}
+                        </div>
+                      </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                  <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {proj.repoCount === 0
-                      ? isAr
-                        ? 'فارغ'
-                        : 'Aucun dépôt'
-                      : `${proj.backendCount} backend · ${proj.frontendCount} frontend`}
-                  </div>
-                  {isSecOpsLead && !proj.isSystem && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openRenameDialog(proj)}
-                        aria-label={isAr ? `إعادة تسمية ${proj.name}` : `Renommer ${proj.name}`}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={proj.repoCount > 0}
-                        onClick={() => void handleDeleteProject(proj)}
-                        aria-label={isAr ? `حذف ${proj.name}` : `Supprimer ${proj.name}`}
-                        title={
-                          proj.repoCount > 0
-                            ? isAr
-                              ? 'انقل المستودعات أولاً لحذف هذا المشروع'
-                              : 'Déplacez d’abord les dépôts pour supprimer ce projet'
-                            : isAr
-                              ? 'حذف المشروع'
-                              : 'Supprimer le projet'
-                        }
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {visibleLogos.length > 0 && (
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          {visibleLogos.map((logoId) => (
+                            <span
+                              key={logoId}
+                              className="w-7 h-7 rounded-md bg-slate-50 dark:bg-[#06090F] border border-slate-200/80 dark:border-slate-800 inline-flex items-center justify-center shrink-0"
+                            >
+                              <StackLogoSvg id={logoId} className="w-4 h-4" />
+                            </span>
+                          ))}
+                          {extraLogos > 0 && (
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 ps-1 tabular-nums">
+                              +{extraLogos}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        {proj.repoCount === 0 ? (
+                          <span>{isAr ? 'فارغ' : 'Aucun dépôt'}</span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1">
+                              <Server className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                              <span>{proj.backendCount}</span>
+                              <span className="hidden sm:inline">backend</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Monitor className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+                              <span>{proj.frontendCount}</span>
+                              <span className="hidden sm:inline">frontend</span>
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {isSecOpsLead && !proj.isSystem && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openRenameDialog(proj)}
+                            aria-label={isAr ? `إعادة تسمية ${proj.name}` : `Renommer ${proj.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={proj.repoCount > 0}
+                            onClick={() => void handleDeleteProject(proj)}
+                            aria-label={isAr ? `حذف ${proj.name}` : `Supprimer ${proj.name}`}
+                            title={
+                              proj.repoCount > 0
+                                ? isAr
+                                  ? 'انقل المستودعات أولاً لحذف هذا المشروع'
+                                  : 'Déplacez d’abord les dépôts pour supprimer ce projet'
+                                : isAr
+                                  ? 'حذف المشروع'
+                                  : 'Supprimer le projet'
+                            }
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       ) : (
-        /* View 2: Project Detail Page with Backend & Frontend Sections */
+        /* View 2: Project Detail Page with role-ordered Backend & Frontend Sections */
         <div className="space-y-8">
-          {/* Backend section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Backend
-                </h2>
-                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {backendRepos.length}
-                </span>
-              </div>
-              {canCreateBackend && (
-                <button
-                  type="button"
-                  onClick={() => onOpenCreateRepo(activeProject.id)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-cyan-700 dark:text-cyan-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {isAr ? 'إضافة Backend' : 'Ajouter un backend'}
-                </button>
-              )}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+            <div className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+              <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+              <span className="font-semibold tabular-nums">{activeProject.backendCount}</span>
+              <span className="text-slate-500 dark:text-slate-400">Backend</span>
             </div>
-
-            {backendRepos.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-                {isAr
-                  ? 'لا يوجد مستودع Backend في هذا المشروع.'
-                  : 'Aucun dépôt backend dans ce projet.'}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {backendRepos.map((detail) => (
-                  <ProjectRepoCard
-                    key={detail.repo.id}
-                    detail={detail}
-                    kind="backend"
-                    projects={projects}
-                    currentProjectId={activeProject.id}
-                    userRole={userRole}
-                    isAr={isAr}
-                    onOpenRepo={onOpenRepo}
-                    onMoveRepo={handleMoveRepo}
-                    onDeleteRepo={onDeleteRepo}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Frontend section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Frontend
-                </h2>
-                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {frontendRepos.length}
-                </span>
-              </div>
-              {canCreateFrontend && (
-                <button
-                  type="button"
-                  onClick={() => onOpenCreateRepo(activeProject.id)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-cyan-700 dark:text-cyan-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {isAr ? 'إضافة Frontend' : 'Ajouter un frontend'}
-                </button>
-              )}
+            <span className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+            <div className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200">
+              <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+              <span className="font-semibold tabular-nums">{activeProject.frontendCount}</span>
+              <span className="text-slate-500 dark:text-slate-400">Frontend</span>
             </div>
+            <div className="ms-auto inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium">
+              {isSecOpsLead ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+              ) : isFrontendDev ? (
+                <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+              )}
+              <span>{roleLabel}</span>
+            </div>
+          </div>
 
-            {frontendRepos.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-                {isAr
-                  ? 'لا يوجد مستودع Frontend في هذا المشروع.'
-                  : 'Aucun dépôt frontend dans ce projet.'}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {frontendRepos.map((detail) => (
-                  <ProjectRepoCard
-                    key={detail.repo.id}
-                    detail={detail}
-                    kind="frontend"
-                    projects={projects}
-                    currentProjectId={activeProject.id}
-                    userRole={userRole}
-                    isAr={isAr}
-                    onOpenRepo={onOpenRepo}
-                    onMoveRepo={handleMoveRepo}
-                    onDeleteRepo={onDeleteRepo}
+          {(() => {
+            const backendSection = (
+              <section key="backend" className="space-y-3">
+                <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <Server
+                    className={`w-4 h-4 shrink-0 ${
+                      isBackendDev || isSecOpsLead
+                        ? 'text-cyan-600 dark:text-cyan-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                    aria-hidden="true"
                   />
-                ))}
-              </div>
-            )}
-          </section>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Backend
+                  </h2>
+                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                    {backendRepos.length}
+                  </span>
+                </div>
+
+                {backendRepos.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 px-4 py-6 flex flex-col items-center gap-2 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <Server className="w-5 h-5 text-slate-400/80" aria-hidden="true" />
+                    <span>
+                      {isAr
+                        ? 'لا يوجد مستودع Backend في هذا المشروع. استخدم زر « مستودع جديد » أعلاه لإضافته.'
+                        : 'Aucun dépôt backend dans ce projet. Utilisez le bouton « Nouveau dépôt » en haut pour en créer un.'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {backendRepos.map((detail) => (
+                      <ProjectRepoCard
+                        key={detail.repo.id}
+                        detail={detail}
+                        kind="backend"
+                        projects={projects}
+                        currentProjectId={activeProject.id}
+                        userRole={userRole}
+                        isAr={isAr}
+                        onOpenRepo={onOpenRepo}
+                        onMoveRepo={handleMoveRepo}
+                        onDeleteRepo={onDeleteRepo}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+
+            const frontendSection = (
+              <section key="frontend" className="space-y-3">
+                <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <Monitor
+                    className={`w-4 h-4 shrink-0 ${
+                      isFrontendDev || isSecOpsLead
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Frontend
+                  </h2>
+                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                    {frontendRepos.length}
+                  </span>
+                </div>
+
+                {frontendRepos.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 px-4 py-6 flex flex-col items-center gap-2 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <Monitor className="w-5 h-5 text-slate-400/80" aria-hidden="true" />
+                    <span>
+                      {isAr
+                        ? 'لا يوجد مستودع Frontend في هذا المشروع. استخدم زر « مستودع جديد » أعلاه لإضافته.'
+                        : 'Aucun dépôt frontend dans ce projet. Utilisez le bouton « Nouveau dépôt » en haut pour en créer un.'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {frontendRepos.map((detail) => (
+                      <ProjectRepoCard
+                        key={detail.repo.id}
+                        detail={detail}
+                        kind="frontend"
+                        projects={projects}
+                        currentProjectId={activeProject.id}
+                        userRole={userRole}
+                        isAr={isAr}
+                        onOpenRepo={onOpenRepo}
+                        onMoveRepo={handleMoveRepo}
+                        onDeleteRepo={onDeleteRepo}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+
+            return isFrontendDev
+              ? [frontendSection, backendSection]
+              : [backendSection, frontendSection];
+          })()}
 
           <ProjectComponentsSection
             projectId={activeProject.id}
@@ -518,12 +741,16 @@ export function ProjectsWorkspaceView({
       {/* Create / Rename Project Dialog */}
       {projectDialogMode && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="project-dialog-title"
         >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] shadow-xl">
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs fade-in"
+            onClick={() => !savingDialog && setProjectDialogMode(null)}
+          />
+          <div className="modal-enter relative w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] shadow-2xl">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2
                 id="project-dialog-title"

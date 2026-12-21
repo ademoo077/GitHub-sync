@@ -701,6 +701,282 @@ export async function listReposWithStatus(): Promise<RepoStatusDetail[]> {
 
 const SAFE_GITHUB_SLUG_REGEX = /^[a-zA-Z0-9._-]{1,100}$/;
 
+export function parseGithubOwnerRepo(rawUrl: string): string | null {
+  const clean = String(rawUrl || '').trim();
+  const match =
+    clean.match(GITHUB_HTTPS_REGEX) ||
+    clean.match(GITHUB_SSH_REGEX) ||
+    clean.match(GITHUB_SHORTHAND_REGEX);
+  if (!match) return null;
+  const owner = match[1];
+  const repo = match[2];
+  if (!SAFE_GITHUB_SLUG_REGEX.test(owner) || !SAFE_GITHUB_SLUG_REGEX.test(repo)) {
+    return null;
+  }
+  return `${owner}/${repo}`;
+}
+
+export interface GithubOrgRepoItem {
+  id: number;
+  fullName: string;
+  name: string;
+  owner: string;
+  description: string | null;
+  defaultBranch: string;
+  private: boolean;
+  language: string | null;
+  htmlUrl: string;
+  cloneUrl: string;
+  updatedAt: string | null;
+  archived: boolean;
+  alreadyImported: boolean;
+  existingRepoId?: string;
+  existingProjectId?: string;
+}
+
+interface RawGithubRepoPayload {
+  id?: number;
+  full_name?: string;
+  name?: string;
+  owner?: { login?: string };
+  description?: string | null;
+  default_branch?: string;
+  private?: boolean;
+  language?: string | null;
+  html_url?: string;
+  clone_url?: string;
+  updated_at?: string | null;
+  pushed_at?: string | null;
+  archived?: boolean;
+}
+
+/**
+ * Lists GitHub repositories accessible to the server-configured GitHub App / PAT
+ * without exposing any tokens or secrets to callers.
+ */
+export async function listAccessibleGithubOrgRepos(opts?: {
+  query?: string;
+  orgOverride?: string;
+  tokenOverride?: string;
+}): Promise<{
+  githubReady: boolean;
+  org: string | null;
+  source: 'org' | 'installation' | 'user' | 'none';
+  repos: GithubOrgRepoItem[];
+}> {
+  const [defaultOrg, cred, existingRepos] = await Promise.all([
+    getDefaultOrg(),
+    resolveGithubCredential({ explicitToken: opts?.tokenOverride }).catch(() => null),
+    readRegistry().catch(() => [] as ManagedRepo[]),
+  ]);
+
+  if (!cred?.token) {
+    return {
+      githubReady: false,
+      org: defaultOrg || null,
+      source: 'none',
+      repos: [],
+    };
+  }
+
+  const targetOrg = (opts?.orgOverride || defaultOrg || '').trim().replace(/^@/, '');
+  if (targetOrg && !SAFE_GITHUB_SLUG_REGEX.test(targetOrg)) {
+    throw new Error('Nom d’organisation GitHub invalide.');
+  }
+
+  let rawRepos: RawGithubRepoPayload[] = [];
+  let source: 'org' | 'installation' | 'user' = 'user';
+  let resolvedOrg: string | null = targetOrg || null;
+
+  const fetchPages = async (basePath: string, maxPages = 2): Promise<RawGithubRepoPayload[]> => {
+    const out: RawGithubRepoPayload[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      const sep = basePath.includes('?') ? '&' : '?';
+      const res = await githubRequest<RawGithubRepoPayload[]>(
+        `${basePath}${sep}per_page=100&page=${page}`,
+        { token: cred.token, timeoutMs: 12000 }
+      );
+      const batch = Array.isArray(res.data) ? res.data : [];
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return out;
+  };
+
+  if (targetOrg) {
+    try {
+      rawRepos = await fetchPages(`/orgs/${encodeURIComponent(targetOrg)}/repos?sort=updated&type=all`);
+      source = 'org';
+    } catch (err) {
+      if (err instanceof GithubApiError && err.status === 404) {
+        if (cred.authMode === 'github-app') {
+          const res = await githubRequest<{ repositories?: RawGithubRepoPayload[] }>(
+            '/installation/repositories?per_page=100',
+            { token: cred.token, timeoutMs: 12000 }
+          );
+          rawRepos = Array.isArray(res.data?.repositories) ? res.data.repositories : [];
+          source = 'installation';
+          resolvedOrg = cred.accountLogin || targetOrg;
+        } else {
+          rawRepos = await fetchPages(
+            `/users/${encodeURIComponent(targetOrg)}/repos?sort=updated&type=owner`
+          );
+          source = 'user';
+        }
+      } else {
+        throw err;
+      }
+    }
+  } else if (cred.authMode === 'github-app') {
+    const res = await githubRequest<{ repositories?: RawGithubRepoPayload[] }>(
+      '/installation/repositories?per_page=100',
+      { token: cred.token, timeoutMs: 12000 }
+    );
+    rawRepos = Array.isArray(res.data?.repositories) ? res.data.repositories : [];
+    source = 'installation';
+    resolvedOrg = cred.accountLogin || null;
+  } else {
+    rawRepos = await fetchPages('/user/repos?sort=updated&affiliation=owner,organization_member');
+    source = 'user';
+  }
+
+  const importedBySlug = new Map<string, ManagedRepo>();
+  for (const r of existingRepos) {
+    if (r.githubOwnerRepo) {
+      importedBySlug.set(r.githubOwnerRepo.toLowerCase(), r);
+    }
+  }
+
+  const q = (opts?.query || '').trim().toLowerCase();
+  const seen = new Set<string>();
+  const repos: GithubOrgRepoItem[] = [];
+
+  for (const item of rawRepos) {
+    const fullName = String(item.full_name || '').trim();
+    if (!fullName || !parseGithubOwnerRepo(fullName)) continue;
+    const key = fullName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const name = String(item.name || fullName.split('/')[1] || '').trim();
+    const owner = String(item.owner?.login || fullName.split('/')[0] || '').trim();
+    const description = typeof item.description === 'string' && item.description.trim()
+      ? item.description.trim()
+      : null;
+
+    if (q) {
+      const hay = `${fullName} ${description || ''} ${item.language || ''}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    const existing = importedBySlug.get(key);
+    repos.push({
+      id: Number(item.id) || 0,
+      fullName,
+      name,
+      owner,
+      description,
+      defaultBranch: String(item.default_branch || 'main'),
+      private: Boolean(item.private),
+      language: typeof item.language === 'string' ? item.language : null,
+      htmlUrl: `https://github.com/${fullName}`,
+      cloneUrl: `https://github.com/${fullName}.git`,
+      updatedAt: item.pushed_at || item.updated_at || null,
+      archived: Boolean(item.archived),
+      alreadyImported: Boolean(existing),
+      existingRepoId: existing?.id,
+      existingProjectId: existing?.projectId || (existing ? 'proj-default' : undefined),
+    });
+  }
+
+  repos.sort((a, b) => {
+    const ta = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+    const tb = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+    return tb - ta;
+  });
+
+  return {
+    githubReady: true,
+    org: resolvedOrg,
+    source,
+    repos,
+  };
+}
+
+async function detectImportedRepoTemplateId(repoDir: string): Promise<{
+  templateId?: string;
+  hasDockerfile: boolean;
+  hasCompose: boolean;
+  hasCiWorkflow: boolean;
+}> {
+  const exists = (rel: string) =>
+    fs
+      .access(path.join(repoDir, rel))
+      .then(() => true)
+      .catch(() => false);
+
+  const [hasDockerfile, hasCompose, hasCiWorkflow] = await Promise.all([
+    exists('Dockerfile'),
+    Promise.any([exists('docker-compose.yml'), exists('docker-compose.yaml'), exists('compose.yml')])
+      .then(Boolean)
+      .catch(() => false),
+    fs
+      .readdir(path.join(repoDir, '.github', 'workflows'))
+      .then((list) => list.some((f) => /\.ya?ml$/i.test(f)))
+      .catch(() => false),
+  ]);
+
+  let templateId: string | undefined;
+
+  const specRaw = await fs.readFile(path.join(repoDir, 'healthcheck-spec.json'), 'utf-8').catch(() => '');
+  if (specRaw) {
+    try {
+      const spec = JSON.parse(specRaw) as { template?: string };
+      if (spec.template) templateId = spec.template;
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  if (!templateId && (await exists('composer.json'))) {
+    const composer = await fs.readFile(path.join(repoDir, 'composer.json'), 'utf-8').catch(() => '');
+    if (composer.includes('laravel/framework')) templateId = 'laravel-php';
+  }
+  if (!templateId && (await exists('wp-config-sample.php'))) {
+    templateId = 'wordpress-hardened';
+  }
+  if (!templateId && (await exists('nest-cli.json'))) {
+    templateId = 'nestjs-node';
+  }
+  if (
+    !templateId &&
+    ((await exists('next.config.mjs')) || (await exists('next.config.ts')) || (await exists('next.config.js')))
+  ) {
+    templateId = 'nextjs-node';
+  }
+  if (!templateId && (await exists('angular.json'))) {
+    templateId = 'angular-spa';
+  }
+  if (!templateId && (await exists('package.json'))) {
+    const pkg = await fs.readFile(path.join(repoDir, 'package.json'), 'utf-8').catch(() => '');
+    if (pkg.includes('@nestjs/core')) templateId = 'nestjs-node';
+    else if (pkg.includes('"next"')) templateId = 'nextjs-node';
+    else if (pkg.includes('"vue"')) templateId = 'vue-vite';
+    else if (pkg.includes('"react"')) templateId = 'react-vite';
+  }
+  if (!templateId && ((await exists('requirements.txt')) || (await exists('pyproject.toml')))) {
+    templateId = 'python-fastapi';
+  }
+  if (!templateId && (await exists('go.mod'))) {
+    templateId = 'go-microservice';
+  }
+  if (!templateId && ((await exists('pom.xml')) || (await exists('build.gradle')))) {
+    templateId = 'java-springboot';
+  }
+
+  return { templateId, hasDockerfile, hasCompose, hasCiWorkflow };
+}
+
 /**
  * Returns non-sensitive defaults needed by the 2-field developer creation form.
  * Never exposes tokens, credentials, usernames, scopes, or capability details.
@@ -1006,19 +1282,32 @@ export async function addRepo(input: {
 
   if (input.mode === 'github') {
     const rawUrl = (input.remoteUrl || '').trim();
-    const match =
-      rawUrl.match(GITHUB_HTTPS_REGEX) ||
-      rawUrl.match(GITHUB_SSH_REGEX) ||
-      rawUrl.match(GITHUB_SHORTHAND_REGEX);
-    if (!match) {
+    const ownerRepo = parseGithubOwnerRepo(rawUrl);
+    if (!ownerRepo) {
       throw new Error(
-        'URL GitHub invalide. Utilisez https://github.com/utilisateur/depot ou utilisateur/depot.'
+        'URL GitHub invalide. Utilisez https://github.com/organisation/depot ou organisation/depot.'
       );
     }
-    const ownerRepo = `${match[1]}/${match[2]}`;
+
+    const existingDuplicate = repos.find(
+      (r) => r.githubOwnerRepo && r.githubOwnerRepo.toLowerCase() === ownerRepo.toLowerCase()
+    );
+    if (existingDuplicate) {
+      throw new Error(
+        `Le dépôt GitHub "${ownerRepo}" est déjà intégré dans la plateforme (« ${existingDuplicate.name} »).`
+      );
+    }
+
     const cleanRemoteUrl = `https://github.com/${ownerRepo}.git`;
-    const repoName = (input.name || ownerRepo).trim();
+    const repoName = (input.name || ownerRepo.split('/')[1] || ownerRepo).trim();
     const token = input.token?.trim() || (await getEffectiveToken(id));
+
+    emit({
+      step: 'github_repo',
+      status: 'running',
+      label: 'Clonage du dépôt depuis GitHub',
+      detail: input.branch?.trim() ? `${ownerRepo} (branche ${input.branch.trim()})` : ownerRepo,
+    });
 
     if (input.token?.trim()) {
       await setEncryptedRepoToken(id, input.token.trim());
@@ -1045,8 +1334,50 @@ export async function addRepo(input: {
       throw new Error(rawMsg);
     }
 
+    emit({
+      step: 'github_repo',
+      status: 'completed',
+      label: 'Dépôt cloné depuis GitHub',
+      detail: ownerRepo,
+    });
+
     const { stdout: branchOut } = await runGit(workDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
     const detectedBranch = branchOut.trim() || 'main';
+
+    emit({
+      step: 'scaffold',
+      status: 'running',
+      label: 'Analyse du framework et de la configuration de déploiement',
+    });
+    const detection = await detectImportedRepoTemplateId(workDir);
+    const resolvedTemplateId = input.templateId?.trim() || detection.templateId;
+    const deployAssets: string[] = [];
+    if (detection.hasDockerfile) deployAssets.push('Dockerfile');
+    if (detection.hasCompose) deployAssets.push('docker-compose');
+    if (detection.hasCiWorkflow) deployAssets.push('CI/CD');
+    emit({
+      step: 'scaffold',
+      status: 'completed',
+      label: 'Analyse terminée',
+      detail: [
+        resolvedTemplateId ? `Stack : ${resolvedTemplateId}` : 'Stack générique',
+        deployAssets.length > 0 ? deployAssets.join(', ') : 'Prêt pour configuration Docker / CI',
+      ].join(' · '),
+    });
+
+    emit({
+      step: 'branches',
+      status: 'completed',
+      label: 'Dépôt intégré à la plateforme',
+      detail: `Branche active : ${detectedBranch}`,
+    });
+
+    const resolvedKind: 'backend' | 'frontend' =
+      input.kind === 'frontend' || input.kind === 'backend'
+        ? input.kind
+        : resolvedTemplateId
+          ? getTemplateKind(resolvedTemplateId)
+          : 'backend';
 
     const created: ManagedRepo = {
       id,
@@ -1056,8 +1387,9 @@ export async function addRepo(input: {
       githubOwnerRepo: ownerRepo,
       branch: detectedBranch,
       isSandbox: false,
+      templateId: resolvedTemplateId,
       projectId: targetProjectId,
-      kind: input.kind === 'frontend' ? 'frontend' : 'backend',
+      kind: resolvedKind,
       policy: defaultPolicy(),
       createdAt: new Date().toISOString(),
       lastSyncAt: new Date().toISOString(),
@@ -1069,8 +1401,8 @@ export async function addRepo(input: {
       repoName,
       direction: 'github-to-server',
       status: 'success',
-      summary: `Cloné depuis GitHub (${ownerRepo})`,
-      details: `Branche active : ${detectedBranch}`,
+      summary: `Importé depuis GitHub (${ownerRepo})`,
+      details: `Branche : ${detectedBranch}${resolvedTemplateId ? ` · Stack : ${resolvedTemplateId}` : ''}`,
       durationMs: Date.now() - start,
     });
 

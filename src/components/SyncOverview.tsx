@@ -22,6 +22,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import type { OperatorRole, RepoStatusDetail } from '../types';
+import { StackLogoSvg } from './StackLogoSvg';
 
 interface SyncOverviewProps {
   detail: RepoStatusDetail;
@@ -115,13 +116,21 @@ export function SyncOverview({
       {/* Topology & Action Strip */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800/90">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center gap-3">
-              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] flex items-center justify-center shrink-0">
+              <StackLogoSvg
+                id={
+                  detail.repo.templateId ||
+                  (detail.repo.kind === 'frontend' ? 'react-vite' : 'nestjs-node')
+                }
+                className="w-6 h-6"
+              />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {detail.repo.name}
               </h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className={`font-semibold ${getStateTone(detail.stateLabel)}`}>
                 {detail.stateLabel}
               </span>
@@ -137,6 +146,7 @@ export function SyncOverview({
                   ? `Dernier sync ${new Date(detail.repo.lastSyncAt).toLocaleString('fr-FR')}`
                   : 'Jamais synchronisé'}
               </span>
+              </div>
             </div>
           </div>
 

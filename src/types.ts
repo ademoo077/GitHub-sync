@@ -56,6 +56,32 @@ export interface RepoCreationDefaults {
   templates: RepoCreationTemplateOption[];
 }
 
+export interface GithubOrgRepoItem {
+  id: number;
+  fullName: string;
+  name: string;
+  owner: string;
+  description: string | null;
+  defaultBranch: string;
+  private: boolean;
+  language: string | null;
+  htmlUrl: string;
+  cloneUrl: string;
+  updatedAt: string | null;
+  archived: boolean;
+  alreadyImported: boolean;
+  existingRepoId?: string;
+  existingProjectId?: string;
+  existingProjectName?: string;
+}
+
+export interface GithubOrgCatalogResponse {
+  githubReady: boolean;
+  org: string | null;
+  source: 'org' | 'installation' | 'user' | 'none';
+  repos: GithubOrgRepoItem[];
+}
+
 export type RepoCreationStepKey =
   | 'validate'
   | 'github_repo'

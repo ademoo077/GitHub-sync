@@ -21,6 +21,7 @@ import {
   LogOut,
   Menu,
   MessageSquarePlus,
+  Monitor,
   Moon,
   Plus,
   Presentation,
@@ -57,6 +58,7 @@ import { ProjectsWorkspaceView } from './components/ProjectsWorkspaceView';
 import { PublicPresentationPage } from './components/PublicPresentationPage';
 import { RepoSettingsPanel } from './components/RepoSettingsPanel';
 import { SlaReportsView } from './components/SlaReportsView';
+import { StackLogoSvg } from './components/StackLogoSvg';
 import { SyncLogsView } from './components/SyncLogsView';
 import { SyncOverview } from './components/SyncOverview';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
@@ -117,14 +119,6 @@ const NAV_ITEMS: ReadonlyArray<{
   { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus, devVisible: true },
 ];
 
-const REPO_STATE_AR: Record<string, string> = {
-  Synchronisé: 'متزامن',
-  Serveur: 'الخادم',
-  Distant: 'عن بُعد',
-  Conflit: 'تعارض',
-  Divergence: 'تباعد',
-};
-
 export default function App() {
   const { lang } = useLanguage();
   const isAr = lang === 'ar';
@@ -141,7 +135,6 @@ export default function App() {
   const [deployments, setDeployments] = useState<PlatformDeploymentRecord[]>([]);
   const [githubStatus, setGithubStatus] = useState<GithubConfigStatus | null>(null);
   const [selectedId, setSelectedId] = useState<string>('');
-  const [repoSearch, setRepoSearch] = useState('');
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('projects');
   const [deploySubView, setDeploySubView] = useState<DeploySubView>('catalog');
@@ -431,6 +424,12 @@ export default function App() {
   }, [activeTab, isFrontendDev, isSecOpsLead, sessionState.authenticated]);
 
   const activeRepo = repos.find((r) => r.repo.id === selectedId) || repos[0] || null;
+  const activeProject = selectedProjectId
+    ? projects.find((p) => p.id === selectedProjectId) || null
+    : null;
+  const activeRepoProject = activeRepo
+    ? projects.find((p) => p.id === (activeRepo.repo.projectId || 'proj-default')) || null
+    : null;
 
   useEffect(() => {
     if (
@@ -491,21 +490,37 @@ export default function App() {
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
 
-    // All roles can create a repo of their allowed kind via the 2-field modal
-    items.push({
-      id: 'act-new-repo',
-      group: 'actions',
-      label: isAr ? 'مستودع جديد' : 'Nouveau dépôt',
-      description: isAr
-        ? 'إنشاء مستودع جديد بخطوتين فقط'
-        : 'Créer un dépôt (Framework + nom)',
-      keywords: 'repo add create clone new projet dépôt',
-      icon: Plus,
-      onSelect: () => {
-        setAddRepoProjectId(selectedProjectId || undefined);
-        setAddModalOpen(true);
-      },
-    });
+    // Scope repo creation strictly inside an opened project
+    if (selectedProjectId) {
+      items.push({
+        id: 'act-new-repo',
+        group: 'actions',
+        label: isAr ? 'مستودع جديد' : 'Nouveau dépôt',
+        description: isAr
+          ? 'إنشاء مستودع داخل المشروع المفتوح'
+          : 'Créer un dépôt dans le projet ouvert',
+        keywords: 'repo add create clone new dépôt',
+        icon: Plus,
+        onSelect: () => {
+          setAddRepoProjectId(selectedProjectId);
+          setAddModalOpen(true);
+        },
+      });
+    } else {
+      items.push({
+        id: 'act-open-projects',
+        group: 'actions',
+        label: isAr ? 'فتح المشاريع' : 'Ouvrir les projets',
+        description: isAr
+          ? 'افتح مشروعاً لإضافة مستودع أو عرض مستودعاته'
+          : 'Ouvrez un projet pour consulter ou créer ses dépôts',
+        keywords: 'repo add create projets folder dossier',
+        icon: Folder,
+        onSelect: () => {
+          setActiveTab('projects');
+        },
+      });
+    }
 
     if (!isFrontendDev) {
       if (activeRepo) {
@@ -679,6 +694,7 @@ export default function App() {
     pushToast,
     refreshAll,
     repos,
+    selectedProjectId,
     toggleDarkMode,
     visibleNavItems,
   ]);
@@ -796,7 +812,7 @@ export default function App() {
         </div>
 
         <div className="p-3.5 flex-1 overflow-y-auto space-y-5">
-          {/* Primary Navigation — single source of truth on desktop */}
+          {/* Primary Navigation — clean single source of truth */}
           <nav
             aria-label={isAr ? 'التنقل الرئيسي' : 'Navigation principale'}
             className="space-y-1"
@@ -815,7 +831,7 @@ export default function App() {
                     setActiveTab(key);
                   }}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`relative w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     isActive
                       ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
@@ -827,116 +843,32 @@ export default function App() {
                       className="absolute start-0 top-1.5 bottom-1.5 w-0.5 bg-cyan-500 rounded-e-full"
                     />
                   )}
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    <TechText text={label} />
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      <TechText text={label} />
+                    </span>
                   </span>
+                  {key === 'projects' && projects.length > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                      {projects.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Compact Repos / Projects list */}
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                {isAr ? `المستودعات (${repos.length})` : `Dépôts (${repos.length})`}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddRepoProjectId(selectedProjectId || undefined);
-                  setAddModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {isAr ? 'إضافة' : 'Ajouter'}
-              </button>
+          {/* Compact role-scoped hint pointing to Projects */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 px-1 space-y-1.5">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {isAr ? 'تنظيم المستودعات' : 'Organisation'}
             </div>
-
-            {repos.length > 4 && (
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={repoSearch}
-                  onChange={(e) => setRepoSearch(e.target.value)}
-                  placeholder={isAr ? 'تصفية...' : 'Filtrer...'}
-                  className="w-full ps-8 pe-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-slate-800 dark:text-slate-200"
-                />
-              </div>
-            )}
-
-            <div className="space-y-1">
-              {repos
-                .filter((item) => {
-                  const q = repoSearch.trim().toLowerCase();
-                  if (!q) return true;
-                  return (
-                    item.repo.name.toLowerCase().includes(q) ||
-                    item.repo.id.toLowerCase().includes(q) ||
-                    (item.repo.githubOwnerRepo || '').toLowerCase().includes(q)
-                  );
-                })
-                .map((item) => {
-                  const isSelected = activeRepo?.repo.id === item.repo.id;
-                  const stateTone =
-                    item.stateLabel === 'Synchronisé'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : item.stateLabel === 'Conflit' || item.stateLabel === 'Divergence'
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-amber-600 dark:text-amber-400';
-                  const displayState = isAr
-                    ? REPO_STATE_AR[item.stateLabel] || item.stateLabel
-                    : item.stateLabel;
-                  const linkedDeps = deployments.filter((d) => d.repoId === item.repo.id);
-                  return (
-                    <div
-                      key={item.repo.id}
-                      className={`group flex items-center gap-1 rounded-lg border transition-colors ${
-                        isSelected
-                          ? 'border-cyan-500/40 bg-cyan-50/80 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
-                          : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedId(item.repo.id)}
-                        className="flex-1 min-w-0 text-start px-2.5 py-2 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2">
-                          <FolderGit2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                          <span className="text-xs font-semibold truncate">{item.repo.name}</span>
-                        </div>
-                        <div className="mt-0.5 ps-5.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-                          <TechTerm mono>{item.currentBranch}</TechTerm>
-                          <span aria-hidden="true">·</span>
-                          <span className={stateTone}>{displayState}</span>
-                        </div>
-                      </button>
-                      {!isFrontendDev && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteTarget({
-                              mode: 'repo',
-                              repo: item,
-                              linkedDeployments: linkedDeps,
-                            });
-                          }}
-                          title={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                          aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                          className="me-1 inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-400 opacity-70 group-hover:opacity-100 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
+            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'افتح مشروعاً من قسم المشاريع لعرض مستودعاته أو إنشاء مستودع جديد.'
+                : 'Ouvrez un projet depuis l’espace Projets pour consulter ou créer ses dépôts.'}
+            </p>
           </div>
 
           {isSecOpsLead && (
@@ -961,56 +893,10 @@ export default function App() {
           )}
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
-              </div>
-              <div
-                className={`text-[11px] font-mono truncate ${
-                  isFrontendDev
-                    ? 'text-violet-600 dark:text-violet-400'
-                    : 'text-cyan-600 dark:text-cyan-400'
-                }`}
-              >
-                {isSecOpsLead ? (
-                  isAr ? (
-                    <TechText text="مسؤول SecOps" />
-                  ) : (
-                    'Responsable SecOps'
-                  )
-                ) : isFrontendDev ? (
-                  isAr ? (
-                    <TechText text="مطور Frontend" />
-                  ) : (
-                    'Développeur Frontend'
-                  )
-                ) : isAr ? (
-                  <TechText text="مطور Backend" />
-                ) : (
-                  'Développeur Backend'
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-              {darkMode ? (isAr ? 'فاتح' : 'Clair') : isAr ? 'داكن' : 'Sombre'}
-            </button>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {isAr ? 'لغة الواجهة' : 'Langue'}
-            </span>
-            <LanguageToggle variant="adaptive" />
-          </div>
+        <div className="p-3.5 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
           {onlineOperators.length > 0 && (
             <div
-              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#06090F] text-[11px] text-slate-600 dark:text-slate-300"
+              className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400"
               title={onlineOperators
                 .map((u) => `${u.displayName} (${u.role})`)
                 .join(' · ')}
@@ -1023,67 +909,117 @@ export default function App() {
                     : `${onlineOperators.length} en ligne${realtimeConnected ? '' : ' (sync)'}`}
                 </span>
               </span>
-              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[100px]">
+              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[90px]">
                 {onlineOperators.slice(0, 2).map((u) => u.username).join(', ')}
               </span>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => navigateRoute('/presentation')}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 transition-colors cursor-pointer"
-            >
-              <Presentation className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'العرض' : 'Présentation'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyAction === 'pdf-docs'}
-              onClick={() =>
-                runAction('pdf-docs', async () => {
-                  await api.downloadPlatformDocsPdf();
-                  return isAr
-                    ? 'تم تحميل التوثيق الكامل للمنصة بصيغة PDF.'
-                    : 'Documentation complète de la plateforme (PDF) téléchargée.';
-                })
-              }
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border border-cyan-500/30 bg-cyan-50/50 dark:bg-cyan-950/20 hover:bg-cyan-50 dark:hover:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 disabled:opacity-60 transition-colors cursor-pointer"
-            >
-              <FileDown className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {busyAction === 'pdf-docs' ? (
-                  'PDF...'
-                ) : isAr ? (
-                  <TechText text="دليل PDF" />
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                  isFrontendDev
+                    ? 'bg-violet-50/80 dark:bg-violet-950/35 border-violet-200/80 dark:border-violet-900/60 text-violet-600 dark:text-violet-400'
+                    : isSecOpsLead
+                      ? 'bg-cyan-50/80 dark:bg-cyan-950/35 border-cyan-200/80 dark:border-cyan-900/60 text-cyan-600 dark:text-cyan-400'
+                      : 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200/80 dark:border-emerald-900/60 text-emerald-600 dark:text-emerald-400'
+                }`}
+                aria-hidden="true"
+              >
+                {isSecOpsLead ? (
+                  <ShieldCheck className="w-4 h-4" />
+                ) : isFrontendDev ? (
+                  <Monitor className="w-4 h-4" />
                 ) : (
-                  'Docs PDF'
+                  <Server className="w-4 h-4" />
                 )}
-              </span>
-            </button>
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  {sessionState.displayName || sessionState.username || (isAr ? 'المشرف' : 'Opérateur')}
+                </div>
+                <div
+                  className={`text-[11px] font-mono truncate ${
+                    isFrontendDev
+                      ? 'text-violet-600 dark:text-violet-400'
+                      : isSecOpsLead
+                        ? 'text-cyan-600 dark:text-cyan-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {isSecOpsLead ? (
+                    isAr ? (
+                      <TechText text="مسؤول SecOps" />
+                    ) : (
+                      'Responsable SecOps'
+                    )
+                  ) : isFrontendDev ? (
+                    isAr ? (
+                      <TechText text="مطور Frontend" />
+                    ) : (
+                      'Développeur Frontend'
+                    )
+                  ) : isAr ? (
+                    <TechText text="مطور Backend" />
+                  ) : (
+                    'Développeur Backend'
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={toggleDarkMode}
+                title={darkMode ? (isAr ? 'فاتح' : 'Thème clair') : isAr ? 'داكن' : 'Thème sombre'}
+                aria-label={darkMode ? (isAr ? 'فاتح' : 'Thème clair') : isAr ? 'داكن' : 'Thème sombre'}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title={isAr ? 'تسجيل الخروج' : 'Déconnexion'}
+                aria-label={isAr ? 'تسجيل الخروج' : 'Déconnexion'}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-red-50 dark:hover:bg-red-950/30 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            {isAr ? 'تسجيل الخروج' : 'Déconnexion'}
-          </button>
-          <div className="pt-1 text-[10px] font-mono text-slate-400 dark:text-slate-500 text-center leading-snug">
-            {isAr ? (
-              <>
-                الخلية التقنية للرقمنة
-                <br />
-                ولاية الجزائر
-              </>
-            ) : (
-              <>
-                Cellule Technique de Numérisation
-                <br />
-                Wilaya d&apos;Alger
-              </>
-            )}
+
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/60">
+            <LanguageToggle variant="adaptive" />
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigateRoute('/presentation')}
+                title={isAr ? 'العرض التقديمي' : 'Présentation'}
+                aria-label={isAr ? 'العرض التقديمي' : 'Présentation'}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-cyan-700 dark:hover:text-cyan-300 transition-colors cursor-pointer"
+              >
+                <Presentation className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === 'pdf-docs'}
+                onClick={() =>
+                  runAction('pdf-docs', async () => {
+                    await api.downloadPlatformDocsPdf();
+                    return isAr
+                      ? 'تم تحميل التوثيق الكامل للمنصة بصيغة PDF.'
+                      : 'Documentation complète de la plateforme (PDF) téléchargée.';
+                  })
+                }
+                title={isAr ? 'تحميل دليل PDF' : 'Télécharger la documentation PDF'}
+                aria-label={isAr ? 'تحميل دليل PDF' : 'Télécharger la documentation PDF'}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-cyan-700 dark:hover:text-cyan-300 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -1133,8 +1069,8 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
               {/* Primary sections */}
               <div className="space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1 mb-1.5">
-                  {isAr ? 'الأقسام الرئيسية' : 'Espaces Principaux'}
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400 px-1 mb-1.5">
+                  {isAr ? 'الأقسام الرئيسية' : 'Navigation'}
                 </div>
                 {visibleNavItems.map(({ key, labelFr, labelAr, icon: Icon }) => {
                   const isActive = activeTab === key;
@@ -1150,93 +1086,26 @@ export default function App() {
                         setActiveTab(key);
                         setMobileDrawerOpen(false);
                       }}
-                      className={`w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                      className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30'
                           : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>
-                        <TechText text={label} />
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>
+                          <TechText text={label} />
+                        </span>
                       </span>
+                      {key === 'projects' && projects.length > 0 && (
+                        <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                          {projects.length}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
-              </div>
-
-              {/* Deployed projects selector */}
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    {isAr ? `المشاريع (${repos.length})` : `Projets (${repos.length})`}
-                  </span>
-                  {!isFrontendDev && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileDrawerOpen(false);
-                        setAddModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      {isAr ? 'إضافة' : 'Ajouter'}
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  {repos.map((item) => {
-                    const isSelected = activeRepo?.repo.id === item.repo.id;
-                    const linkedDeps = deployments.filter((d) => d.repoId === item.repo.id);
-                    return (
-                      <div
-                        key={item.repo.id}
-                        className={`flex items-center gap-1 rounded-lg border transition-colors ${
-                          isSelected
-                            ? 'border-cyan-500/40 bg-cyan-50/80 dark:bg-cyan-950/30 text-slate-900 dark:text-slate-100'
-                            : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedId(item.repo.id);
-                            setMobileDrawerOpen(false);
-                          }}
-                          className="flex-1 min-w-0 text-start px-3 py-2.5 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2">
-                            <FolderGit2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                            <span className="text-xs font-semibold truncate">{item.repo.name}</span>
-                          </div>
-                          <div className="mt-1 ps-6 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                            <TechTerm mono>
-                              {item.repo.workspacePath || `.git-sync-workspaces/${item.repo.workspaceFolder}`}
-                            </TechTerm>
-                          </div>
-                        </button>
-                        {!isFrontendDev && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMobileDrawerOpen(false);
-                              setDeleteTarget({
-                                mode: 'repo',
-                                repo: item,
-                                linkedDeployments: linkedDeps,
-                              });
-                            }}
-                            aria-label={isAr ? `حذف ${item.repo.name}` : `Supprimer ${item.repo.name}`}
-                            className="me-1.5 inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
               </div>
 
               {isSecOpsLead && (
@@ -1370,19 +1239,90 @@ export default function App() {
                 />
               </div>
               <div className="flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 min-w-0">
-                <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
-                <span className="hidden sm:inline whitespace-nowrap shrink-0">
-                  {isAr ? 'ولاية الجزائر' : "Wilaya d'Alger"}
-                </span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
-                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
-                  {(() => {
-                    const currentNav = visibleNavItems.find((n) => n.key === activeTab);
-                    if (activeTab === 'sync' && activeRepo) return activeRepo.repo.name;
-                    if (currentNav) return isAr ? currentNav.labelAr : currentNav.labelFr;
-                    return activeRepo ? activeRepo.repo.name : 'SecOps & Git Sync';
-                  })()}
-                </span>
+                {(activeTab === 'sync' || activeTab === 'frontend-hub') && activeRepo ? (
+                  <StackLogoSvg
+                    id={
+                      activeRepo.repo.templateId ||
+                      (activeRepo.repo.kind === 'frontend' ? 'react-vite' : 'nestjs-node')
+                    }
+                    className="w-4 h-4 hidden sm:block shrink-0"
+                  />
+                ) : activeTab === 'projects' ? (
+                  <Folder
+                    className={`w-3.5 h-3.5 hidden sm:block shrink-0 ${
+                      isFrontendDev
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-cyan-600 dark:text-cyan-400'
+                    }`}
+                  />
+                ) : isFrontendDev ? (
+                  <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 hidden sm:block shrink-0" />
+                ) : isSecOpsLead ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
+                ) : (
+                  <Server className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 hidden sm:block shrink-0" />
+                )}
+                {activeTab === 'projects' && activeProject ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProjectId(null)}
+                      className="hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isAr ? 'المشاريع' : 'Projets'}
+                    </button>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 shrink-0 rtl:rotate-180" />
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
+                      {activeProject.name}
+                    </span>
+                  </>
+                ) : (activeTab === 'sync' || activeTab === 'frontend-hub') && activeRepo ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedProjectId(null);
+                        setActiveTab('projects');
+                      }}
+                      className="hidden sm:inline hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isAr ? 'المشاريع' : 'Projets'}
+                    </button>
+                    {activeRepoProject && (
+                      <>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProjectId(activeRepoProject.id);
+                            setActiveTab('projects');
+                          }}
+                          className="hidden md:inline hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 max-w-[180px] truncate cursor-pointer"
+                        >
+                          {activeRepoProject.name}
+                        </button>
+                      </>
+                    )}
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
+                      {activeRepo.repo.name}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="hidden sm:inline whitespace-nowrap shrink-0">
+                      {isAr ? 'ولاية الجزائر' : "Wilaya d'Alger"}
+                    </span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 hidden sm:block shrink-0 rtl:rotate-180" />
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 truncate min-w-0">
+                      {(() => {
+                        const currentNav = visibleNavItems.find((n) => n.key === activeTab);
+                        if (currentNav) return isAr ? currentNav.labelAr : currentNav.labelFr;
+                        return 'SecOps & Git Sync';
+                      })()}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1425,7 +1365,7 @@ export default function App() {
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
               </button>
 
-              {activeTab === 'sync' && activeRepo && !isFrontendDev ? (
+              {activeTab === 'sync' && activeRepo && !isFrontendDev && (
                 <button
                   type="button"
                   disabled={busyAction !== null}
@@ -1435,7 +1375,7 @@ export default function App() {
                       return res.message;
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 h-9 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ArrowLeftRight
                     className={`w-3.5 h-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`}
@@ -1450,27 +1390,13 @@ export default function App() {
                       : 'Synchroniser'}
                   </span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddRepoProjectId(selectedProjectId || undefined);
-                    setAddModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm shadow-cyan-950/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">{isAr ? 'جديد' : 'Nouveau'}</span>
-                </button>
               )}
             </div>
           </div>
         </header>
 
-
-
         {/* Main Workspace Container */}
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
           {loading ? (
             <div className="space-y-4">
               <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
@@ -1796,25 +1722,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveTab('deploy');
-                    setDeploySubView('catalog');
+                    setSelectedProjectId(null);
+                    setActiveTab('projects');
                   }}
                   className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
                 >
-                  <Rocket className="w-3.5 h-3.5" />
-                  {isAr ? 'إنشاء ونشر مشروع' : 'Créer & publier un projet'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {isAr
-                    ? 'إضافة مشروع'
-                    : isSecOpsLead
-                    ? 'Connecter un dépôt Git'
-                    : 'Ajouter un projet'}
+                  <Folder className="w-3.5 h-3.5" />
+                  {isAr ? 'فتح المشاريع' : 'Ouvrir les projets'}
                 </button>
               </div>
             </div>
@@ -1954,8 +1868,8 @@ export default function App() {
           )}
         </main>
 
-        <footer className="px-6 py-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400">
-          <div className="max-w-[1200px] w-full mx-auto flex flex-wrap items-center justify-between gap-2">
+        <footer className="px-4 sm:px-6 lg:px-8 py-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400">
+          <div className="max-w-[1280px] w-full mx-auto flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Shield className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
               <span>

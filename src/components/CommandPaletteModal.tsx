@@ -119,6 +119,10 @@ export function CommandPaletteModal({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={
+              filtered[activeIndex] ? `cmd-opt-${filtered[activeIndex].id}` : undefined
+            }
             placeholder={
               isAr
                 ? 'ابحث عن قسم، مشروع أو إجراء...'
@@ -142,17 +146,37 @@ export function CommandPaletteModal({
         </div>
 
         {/* Results */}
-        <div ref={listRef} className="overflow-y-auto p-2 space-y-2">
+        <div
+          ref={listRef}
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label={isAr ? 'نتائج الأوامر' : 'Résultats de commande'}
+          className="overflow-y-auto p-2 space-y-2"
+        >
           {filtered.length === 0 ? (
-            <div className="py-10 text-center space-y-1">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {isAr ? 'لا توجد نتائج مطابقة' : 'Aucun résultat trouvé'}
+            <div className="py-10 text-center space-y-2.5">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {isAr ? 'لا توجد نتائج مطابقة' : 'Aucun résultat trouvé'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isAr
+                    ? 'جرّب كلمة مفتاحية أخرى مثل API أو Docker أو مشروع.'
+                    : 'Essayez un autre mot-clé (ex. API, Docker, Sync, projet).'}
+                </p>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? 'جرّب كلمة مفتاحية أخرى مثل API أو Docker أو مشروع.'
-                  : 'Essayez un autre mot-clé (ex. API, Docker, Sync, projet).'}
-              </p>
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    inputRef.current?.focus();
+                  }}
+                  className="px-3 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {isAr ? 'مسح البحث' : 'Réinitialiser la recherche'}
+                </button>
+              )}
             </div>
           ) : (
             groupedOrder.map((group) => {
@@ -160,8 +184,9 @@ export function CommandPaletteModal({
               if (groupItems.length === 0) return null;
               return (
                 <div key={group} className="space-y-0.5">
-                  <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                    {isAr ? GROUP_LABELS[group].ar : GROUP_LABELS[group].fr}
+                  <div className="px-2.5 pt-1.5 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    <span>{isAr ? GROUP_LABELS[group].ar : GROUP_LABELS[group].fr}</span>
+                    <span className="font-mono tabular-nums">{groupItems.length}</span>
                   </div>
                   {groupItems.map((item) => {
                     runningIdx += 1;
@@ -171,6 +196,9 @@ export function CommandPaletteModal({
                     return (
                       <button
                         key={item.id}
+                        id={`cmd-opt-${item.id}`}
+                        role="option"
+                        aria-selected={isActive}
                         type="button"
                         data-idx={itemIdx}
                         onMouseEnter={() => setActiveIndex(itemIdx)}

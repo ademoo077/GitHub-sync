@@ -30,6 +30,7 @@ import type {
   FrontendHubSyncNote,
   GithubActionRunInfo,
   GithubConfigStatus,
+  GithubOrgCatalogResponse,
   GithubVerifyResult,
   GithubWorkflowFileInfo,
   HostedPlatform,
@@ -294,6 +295,14 @@ export const api = {
 
   getRepoCreationDefaults: () =>
     request<RepoCreationDefaults>('/api/repos/creation-defaults'),
+
+  listGithubOrgRepos: (params?: { q?: string; org?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.org?.trim()) qs.set('org', params.org.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<GithubOrgCatalogResponse>(`/api/repos/org-catalog${suffix}`);
+  },
 
   getGithubStatus: () => request<GithubConfigStatus>('/api/repos/github-status'),
 

@@ -381,7 +381,7 @@ export function ToastCenter({ toasts, onDismiss, onClearAll }: ToastCenterProps)
           <button
             type="button"
             onClick={onClearAll}
-            className="px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#0C121D]/95 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm cursor-pointer"
+            className="px-2.5 py-1 text-[11px] font-semibold tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#0C121D]/95 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm transition-colors cursor-pointer"
           >
             {isAr ? `مسح الكل (${toasts.length})` : `Tout effacer (${toasts.length})`}
           </button>

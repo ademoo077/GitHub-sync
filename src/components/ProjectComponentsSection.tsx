@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  Database,
   Eye,
   EyeOff,
   FileCode2,
@@ -223,9 +224,15 @@ export function ProjectComponentsSection({
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-          {isAr ? 'المكونات' : 'Composants'} · {components.length}
-        </h2>
+        <div className="flex items-center gap-2">
+          <Database className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            {isAr ? 'المكونات' : 'Composants'}
+          </h2>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            {components.length}
+          </span>
+        </div>
         {canAdd && (
           <button
             type="button"
@@ -241,10 +248,13 @@ export function ProjectComponentsSection({
       {loading ? (
         <div className="h-24 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
       ) : components.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 px-4 py-7 text-center text-xs text-slate-500 dark:text-slate-400">
-          {isAr
-            ? 'لا توجد مكونات بيانات بعد (PostgreSQL أو Redis أو تخزين S3).'
-            : 'Aucun composant (PostgreSQL, Redis, Stockage S3) rattaché à ce projet.'}
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 px-4 py-7 flex flex-col items-center gap-2 text-center text-xs text-slate-500 dark:text-slate-400">
+          <Database className="w-5 h-5 text-slate-400/80" aria-hidden="true" />
+          <span>
+            {isAr
+              ? 'لا توجد مكونات بيانات بعد (PostgreSQL أو Redis أو تخزين S3).'
+              : 'Aucun composant (PostgreSQL, Redis, Stockage S3) rattaché à ce projet.'}
+          </span>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
@@ -421,14 +431,18 @@ export function ProjectComponentsSection({
 
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Supprimer le composant"
         >
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs fade-in"
+            onClick={() => !deleting && setDeleteTarget(null)}
+          />
           <form
             onSubmit={handleConfirmDelete}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-5 space-y-4 shadow-xl"
+            className="modal-enter relative w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] p-5 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">

@@ -6,8 +6,17 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
+  ExternalLink,
+  GitBranch,
+  Globe,
   KeyRound,
   Lock,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Search,
+  Server,
   ShieldCheck,
   Trash2,
   Unlock,
@@ -20,6 +29,7 @@ import type {
   ComponentEnvironment,
   ComponentType,
   GithubConfigStatus,
+  GithubOrgRepoItem,
   GithubVerifyResult,
   OperatorRole,
   ProjectComponentView,
@@ -27,6 +37,7 @@ import type {
   RepoCreationDefaults,
   RepoCreationProgressEvent,
   RepoCreationStepKey,
+  RepoKind,
   RepoQuickstart,
   RepoStatusDetail,
 } from '../types';
@@ -112,7 +123,20 @@ const AUTH_MODE_LABELS: Record<string, string> = {
   none: 'Non configuré',
 };
 
-function buildInitialSteps(isGithubCreate: boolean): CreationProgressRow[] {
+function buildInitialSteps(kind: 'github-create' | 'github' | 'sandbox'): CreationProgressRow[] {
+  if (kind === 'github') {
+    return [
+      { key: 'validate', label: 'Vérification des droits et du dépôt GitHub', status: 'pending' },
+      { key: 'github_repo', label: 'Clonage du dépôt depuis GitHub', status: 'pending' },
+      {
+        key: 'scaffold',
+        label: 'Analyse du framework et de la configuration de déploiement',
+        status: 'pending',
+      },
+      { key: 'branches', label: 'Dépôt intégré à la plateforme', status: 'pending' },
+    ];
+  }
+  const isGithubCreate = kind === 'github-create';
   const rows: CreationProgressRow[] = [
     { key: 'validate', label: 'Vérification des droits et des paramètres', status: 'pending' },
     {
@@ -160,8 +184,24 @@ export function AddRepoModal({
   const [projects, setProjects] = useState<ProjectWithCounts[]>([]);
   const [loadingDefaults, setLoadingDefaults] = useState(false);
 
+  // Top-level action mode available to ALL roles: create new vs import from GitHub org
+  const [actionTab, setActionTab] = useState<'create' | 'import'>('create');
+
   // SecOps-lead category tabs: Backend | Frontend | Services
   const [leadTab, setLeadTab] = useState<'backend' | 'frontend' | 'services'>('backend');
+
+  // GitHub org catalog state (available to ALL roles)
+  const [orgRepos, setOrgRepos] = useState<GithubOrgRepoItem[]>([]);
+  const [orgCatalogName, setOrgCatalogName] = useState<string | null>(null);
+  const [orgCatalogReady, setOrgCatalogReady] = useState<boolean | null>(null);
+  const [orgCatalogLoading, setOrgCatalogLoading] = useState(false);
+  const [orgCatalogError, setOrgCatalogError] = useState<string | null>(null);
+  const [orgSearch, setOrgSearch] = useState('');
+  const [selectedOrgRepo, setSelectedOrgRepo] = useState<GithubOrgRepoItem | null>(null);
+  const [importKind, setImportKind] = useState<RepoKind>(() =>
+    userRole === 'frontend-dev' ? 'frontend' : 'backend'
+  );
+  const [showManualUrl, setShowManualUrl] = useState(false);
 
   // Core 2-field form
   const [templateId, setTemplateId] = useState('');
@@ -271,8 +311,29 @@ export function AddRepoModal({
     }
   }, [isSecOpsLead]);
 
+  const loadOrgCatalog = useCallback(async (orgOverride?: string) => {
+    setOrgCatalogLoading(true);
+    setOrgCatalogError(null);
+    try {
+      const res = await api.listGithubOrgRepos(
+        isSecOpsLead && orgOverride?.trim() ? { org: orgOverride.trim() } : undefined
+      );
+      setOrgCatalogReady(res.githubReady);
+      setOrgCatalogName(res.org);
+      setOrgRepos(res.repos || []);
+    } catch (err) {
+      setOrgCatalogError(
+        err instanceof Error ? err.message : 'Impossible de charger les dépôts de l’organisation.'
+      );
+      setOrgRepos([]);
+    } finally {
+      setOrgCatalogLoading(false);
+    }
+  }, [isSecOpsLead]);
+
   useEffect(() => {
     if (!open) return;
+    setActionTab('create');
     setView('form');
     setProgressSteps([]);
     setCreatedResult(null);
@@ -284,12 +345,27 @@ export function AddRepoModal({
     setUseCustomPat(false);
     setToken('');
     setRepoName('');
+    setDisplayName('');
+    setRemoteUrl('');
+    setBranch('main');
+    setOrgSearch('');
+    setSelectedOrgRepo(null);
+    setOrgCatalogReady(null);
+    setOrgCatalogError(null);
+    setShowManualUrl(false);
+    setImportKind(userRole === 'frontend-dev' ? 'frontend' : 'backend');
     setAuthConfigMsg(null);
     setShowAdvanced(false);
     setServiceEnv('staging');
     setProjectId(defaultProjectId || 'proj-default');
     void loadBootstrapData();
-  }, [open, defaultProjectId, loadBootstrapData]);
+  }, [open, defaultProjectId, loadBootstrapData, userRole]);
+
+  useEffect(() => {
+    if (!open || actionTab !== 'import') return;
+    if (orgCatalogReady !== null || orgCatalogLoading) return;
+    void loadOrgCatalog();
+  }, [open, actionTab, orgCatalogReady, orgCatalogLoading, loadOrgCatalog]);
 
   useEffect(() => {
     if (!open) return;
@@ -302,13 +378,22 @@ export function AddRepoModal({
 
   if (!open) return null;
 
-  const isServiceMode = isSecOpsLead && leadTab === 'services';
+  const isImportTab = actionTab === 'import';
+  const isServiceMode = !isImportTab && isSecOpsLead && leadTab === 'services';
 
-  const effectiveMode: 'github' | 'github-create' | 'sandbox' = isSecOpsLead
-    ? mode
-    : defaults?.githubReady
-      ? 'github-create'
-      : 'sandbox';
+  const effectiveMode: 'github' | 'github-create' | 'sandbox' = isImportTab
+    ? 'github'
+    : isSecOpsLead
+      ? mode
+      : defaults?.githubReady
+        ? 'github-create'
+        : 'sandbox';
+
+  const filteredOrgRepos = orgRepos.filter((item) => {
+    const q = orgSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${item.fullName} ${item.description || ''} ${item.language || ''}`.toLowerCase().includes(q);
+  });
 
   const allTemplates = defaults?.templates || [];
   const visibleTemplates = isSecOpsLead
@@ -427,8 +512,9 @@ export function AddRepoModal({
       setFormError('Saisissez un nom (au moins 2 caractères).');
       return;
     }
-    if (effectiveMode === 'github' && !remoteUrl.trim()) {
-      setFormError('Saisissez l’URL GitHub du dépôt à cloner.');
+    const effectiveRemoteUrl = selectedOrgRepo ? selectedOrgRepo.fullName : remoteUrl.trim();
+    if (effectiveMode === 'github' && !effectiveRemoteUrl) {
+      setFormError('Sélectionnez un dépôt de l’organisation ou saisissez son identifiant GitHub.');
       return;
     }
 
@@ -440,27 +526,42 @@ export function AddRepoModal({
       }
     }
 
+    const effectiveImportKind: RepoKind = isSecOpsLead
+      ? importKind
+      : userRole === 'frontend-dev'
+        ? 'frontend'
+        : 'backend';
+
     const payload = {
       mode: effectiveMode,
-      name: effectiveMode === 'github' ? displayName.trim() || undefined : displayName.trim() || trimmedName,
-      remoteUrl: effectiveMode === 'github' ? remoteUrl.trim() : undefined,
+      name:
+        effectiveMode === 'github'
+          ? displayName.trim() || selectedOrgRepo?.name || undefined
+          : displayName.trim() || trimmedName,
+      remoteUrl: effectiveMode === 'github' ? effectiveRemoteUrl : undefined,
       githubRepoName: effectiveMode === 'github-create' ? trimmedName : undefined,
       description: isSecOpsLead && effectiveMode === 'github-create' ? description.trim() || undefined : undefined,
       privateRepo: isSecOpsLead && effectiveMode === 'github-create' ? privateRepo : true,
       org: isSecOpsLead && effectiveMode === 'github-create' ? org.trim() || undefined : undefined,
-      branch: isSecOpsLead && showAdvanced ? branch.trim() || undefined : undefined,
+      branch:
+        effectiveMode === 'github'
+          ? branch.trim() || selectedOrgRepo?.defaultBranch || undefined
+          : isSecOpsLead && showAdvanced
+            ? branch.trim() || undefined
+            : undefined,
       token:
         isSecOpsLead && (!githubStatus?.envTokenConfigured || useCustomPat)
           ? token.trim() || undefined
           : undefined,
       templateId: effectiveMode !== 'github' && templateId ? templateId : undefined,
+      kind: effectiveMode === 'github' ? effectiveImportKind : undefined,
       projectId: projectId || defaults?.defaultProjectId || 'proj-default',
     };
 
     setSubmitting(true);
     setCreationError(null);
     setCreatedResult(null);
-    setProgressSteps(buildInitialSteps(effectiveMode === 'github-create'));
+    setProgressSteps(buildInitialSteps(effectiveMode));
     setView('progress');
 
     try {
@@ -639,12 +740,16 @@ export function AddRepoModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-repo-modal-title"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] shadow-xl">
+      <div
+        className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs fade-in"
+        onClick={() => !submitting && onClose()}
+      />
+      <div className="modal-enter relative w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] shadow-2xl">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sticky top-0 bg-white dark:bg-[#0C121D] z-10">
           <h2
             id="add-repo-modal-title"
@@ -652,9 +757,11 @@ export function AddRepoModal({
           >
             {view === 'service-created'
               ? 'Service créé'
-              : isServiceMode
-                ? 'Nouveau service'
-                : 'Nouveau dépôt'}
+              : isImportTab
+                ? 'Importer un dépôt GitHub'
+                : isServiceMode
+                  ? 'Nouveau service'
+                  : 'Nouveau dépôt'}
           </h2>
           <button
             type="button"
@@ -723,8 +830,52 @@ export function AddRepoModal({
           </div>
         ) : (
           <form onSubmit={handleSubmit} autoComplete="off" className="p-5 space-y-4">
-            {/* secops-lead category tabs: Backend | Frontend | Services (hidden for developers) */}
-            {isSecOpsLead && (
+            {/* Top-level action switcher available to ALL roles */}
+            <div
+              role="tablist"
+              aria-label="Action"
+              className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={actionTab === 'create'}
+                onClick={() => {
+                  setActionTab('create');
+                  setFormError(null);
+                  setSelectedOrgRepo(null);
+                  if (mode === 'github') setMode('github-create');
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  actionTab === 'create'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Créer un dépôt</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={actionTab === 'import'}
+                onClick={() => {
+                  setActionTab('import');
+                  setFormError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  actionTab === 'import'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Importer de GitHub</span>
+              </button>
+            </div>
+
+            {/* secops-lead category tabs: Backend | Frontend | Services (hidden for developers & import tab) */}
+            {!isImportTab && isSecOpsLead && (
               <div
                 role="tablist"
                 aria-label="Catégorie"
@@ -818,6 +969,328 @@ export function AddRepoModal({
                   </div>
                 </div>
               </>
+            ) : isImportTab ? (
+              <div className="space-y-4">
+                {/* Search & Org Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                    <Building2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                    <span className="font-medium">
+                      {orgCatalogName || defaults?.defaultOrg
+                        ? `@${orgCatalogName || defaults?.defaultOrg}`
+                        : 'Dépôts accessibles'}
+                    </span>
+                    {!orgCatalogLoading && orgRepos.length > 0 && (
+                      <span className="text-slate-400 dark:text-slate-500 tabular-nums">
+                        · {filteredOrgRepos.length}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isSecOpsLead && onOpenOrgWizard && orgCatalogReady === false && (
+                      <button
+                        type="button"
+                        onClick={onOpenOrgWizard}
+                        className="inline-flex items-center gap-1 px-2.5 min-h-[34px] text-xs font-medium rounded-lg border border-cyan-500/40 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/30 cursor-pointer whitespace-nowrap"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        Connecter GitHub
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={orgCatalogLoading}
+                      onClick={() => void loadOrgCatalog()}
+                      title="Actualiser la liste"
+                      aria-label="Actualiser la liste des dépôts GitHub"
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${orgCatalogLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search Input */}
+                <div className="relative">
+                  <Search
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute start-3 top-1/2 -translate-y-1/2"
+                  />
+                  <input
+                    type="search"
+                    value={orgSearch}
+                    onChange={(e) => setOrgSearch(e.target.value)}
+                    placeholder="Rechercher un dépôt de l’organisation..."
+                    aria-label="Rechercher un dépôt GitHub"
+                    className="w-full min-h-[38px] ps-8 pe-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                  />
+                </div>
+
+                {/* Organization Repository List */}
+                {orgCatalogLoading ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="p-3.5 flex items-center gap-3 animate-pulse">
+                        <div className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-800 shrink-0" />
+                        <div className="flex-1 space-y-1.5">
+                          <div className="h-3.5 w-44 rounded bg-slate-200 dark:bg-slate-800" />
+                          <div className="h-2.5 w-64 rounded bg-slate-100 dark:bg-slate-900" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : orgCatalogReady === false ? (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 p-4 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-semibold">Organisation GitHub non connectée</div>
+                      <p>
+                        {isSecOpsLead
+                          ? 'Configurez une GitHub App ou un PAT via l’Assistant Org pour lister et importer les dépôts.'
+                          : 'Demandez au responsable SecOps de connecter l’organisation GitHub pour importer des dépôts.'}
+                      </p>
+                    </div>
+                  </div>
+                ) : orgCatalogError ? (
+                  <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/25 p-3.5 text-xs text-red-700 dark:text-red-300">
+                    {orgCatalogError}
+                  </div>
+                ) : filteredOrgRepos.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {orgSearch.trim()
+                      ? 'Aucun dépôt de l’organisation ne correspond à cette recherche.'
+                      : 'Aucun dépôt accessible trouvé dans cette organisation.'}
+                  </div>
+                ) : (
+                  <ul className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#06090F]/50 divide-y divide-slate-100 dark:divide-slate-800/80 max-h-60 overflow-y-auto">
+                    {filteredOrgRepos.map((item) => {
+                      const isSelected = selectedOrgRepo?.fullName === item.fullName;
+                      return (
+                        <li key={item.fullName}>
+                          <button
+                            type="button"
+                            disabled={item.alreadyImported}
+                            onClick={() => {
+                              setSelectedOrgRepo(item);
+                              setRemoteUrl(item.fullName);
+                              setDisplayName(item.name);
+                              setBranch(item.defaultBranch);
+                              setFormError(null);
+                            }}
+                            className={`w-full text-start px-3.5 py-3 flex items-start justify-between gap-3 transition-colors cursor-pointer disabled:cursor-default disabled:opacity-65 ${
+                              isSelected
+                                ? userRole === 'frontend-dev'
+                                  ? 'bg-violet-50/80 dark:bg-violet-950/30'
+                                  : 'bg-cyan-50/80 dark:bg-cyan-950/30'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                              {item.private ? (
+                                <Lock
+                                  className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0"
+                                  aria-label="Privé"
+                                />
+                              ) : (
+                                <Globe
+                                  className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0"
+                                  aria-label="Public"
+                                />
+                              )}
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {item.name}
+                                  </span>
+                                  {item.archived && (
+                                    <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                                      Archivé
+                                    </span>
+                                  )}
+                                </div>
+                                {item.description && (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {item.description}
+                                  </p>
+                                )}
+                                <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {item.language && <span>{item.language}</span>}
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    {item.defaultBranch}
+                                  </span>
+                                  {item.updatedAt && (
+                                    <span>
+                                      {new Date(item.updatedAt).toLocaleDateString('fr-FR')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                              {item.alreadyImported ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                  {item.existingProjectName
+                                    ? `Déjà dans ${item.existingProjectName}`
+                                    : 'Déjà intégré'}
+                                </span>
+                              ) : isSelected ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300 whitespace-nowrap">
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                  Sélectionné
+                                </span>
+                              ) : (
+                                <a
+                                  href={item.htmlUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  aria-label={`Ouvrir ${item.fullName} sur GitHub`}
+                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {/* Import options */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="import-branch"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Branche à cloner
+                    </label>
+                    <input
+                      id="import-branch"
+                      type="text"
+                      value={branch}
+                      onChange={(e) => setBranch(e.target.value)}
+                      placeholder={selectedOrgRepo?.defaultBranch || 'main'}
+                      className="w-full min-h-[38px] px-3 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="import-display-name"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Nom dans la plateforme
+                    </label>
+                    <input
+                      id="import-display-name"
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder={selectedOrgRepo?.name || 'Nom affiché (optionnel)'}
+                      className="w-full min-h-[38px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Role-aware kind selector for SecOps Lead + Target project */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {isSecOpsLead && (
+                    <div className="space-y-1">
+                      <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Section cible
+                      </span>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setImportKind('backend')}
+                          className={`inline-flex items-center justify-center gap-1.5 min-h-[30px] text-xs font-medium rounded-md cursor-pointer ${
+                            importKind === 'backend'
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <Server className="w-3 h-3 text-cyan-600 dark:text-cyan-400" aria-hidden="true" />
+                          Backend
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImportKind('frontend')}
+                          className={`inline-flex items-center justify-center gap-1.5 min-h-[30px] text-xs font-medium rounded-md cursor-pointer ${
+                            importKind === 'frontend'
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <Monitor className="w-3 h-3 text-violet-600 dark:text-violet-400" aria-hidden="true" />
+                          Frontend
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {projects.length > 0 && (
+                    <div className={`space-y-1 ${isSecOpsLead ? '' : 'sm:col-span-2'}`}>
+                      <label
+                        htmlFor="import-project"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Projet cible
+                      </label>
+                      <select
+                        id="import-project"
+                        value={projectId}
+                        onChange={(e) => setProjectId(e.target.value)}
+                        className="w-full min-h-[38px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                      >
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Manual URL fallback (SecOps Lead only) */}
+                {isSecOpsLead && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowManualUrl((v) => !v);
+                        setSelectedOrgRepo(null);
+                      }}
+                      className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-cyan-700 dark:hover:text-cyan-400 cursor-pointer"
+                    >
+                      {showManualUrl
+                        ? 'Masquer la saisie manuelle'
+                        : 'Saisir manuellement une URL GitHub (hors organisation par défaut)'}
+                    </button>
+                    {showManualUrl && (
+                      <input
+                        type="text"
+                        value={remoteUrl}
+                        onChange={(e) => {
+                          setRemoteUrl(e.target.value);
+                          setSelectedOrgRepo(null);
+                        }}
+                        placeholder="https://github.com/org/mon-depot ou org/mon-depot"
+                        className="mt-2 w-full min-h-[40px] px-3 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Le dépôt sera cloné sans modifier son historique distant, avec détection automatique du framework pour la synchronisation et le déploiement.
+                </p>
+              </div>
             ) : effectiveMode !== 'github' ? (
               <>
                 {loadingDefaults && templateTiles.length === 0 ? (
@@ -894,7 +1367,7 @@ export function AddRepoModal({
               </div>
             )}
 
-            {isSecOpsLead && !isServiceMode && (
+            {!isImportTab && isSecOpsLead && !isServiceMode && (
               <div className="border-t border-slate-200 dark:border-slate-800 pt-2.5">
                 <button
                   type="button"
@@ -1214,14 +1687,25 @@ export function AddRepoModal({
               </button>
               <button
                 type="submit"
-                disabled={submitting || loadingDefaults}
-                className="px-5 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                disabled={
+                  submitting ||
+                  loadingDefaults ||
+                  (isImportTab && !selectedOrgRepo && !(isSecOpsLead && showManualUrl && remoteUrl.trim()))
+                }
+                className="inline-flex items-center gap-1.5 px-5 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
               >
-                {isServiceMode
-                  ? 'Créer'
-                  : effectiveMode === 'github'
-                    ? 'Cloner'
-                    : 'Créer'}
+                {isImportTab ? (
+                  <>
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Importer &amp; intégrer</span>
+                  </>
+                ) : isServiceMode ? (
+                  'Créer'
+                ) : effectiveMode === 'github' ? (
+                  'Cloner'
+                ) : (
+                  'Créer'
+                )}
               </button>
             </div>
           </form>

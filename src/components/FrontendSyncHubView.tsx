@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ConfirmDialog } from './ConfirmDialog';
+import { StackLogoSvg } from './StackLogoSvg';
 import { TechTerm, TechText, useLanguage } from '../i18n/language';
 import type {
   ApiTestResponse,
@@ -212,6 +213,10 @@ export function FrontendSyncHubView({
   const canEditBackend = userRole === 'secops-lead' || userRole === 'backend-dev';
 
   const selectedRepoId = activeRepoId || repos[0]?.repo.id || '';
+  const selectedRepo = useMemo(
+    () => repos.find((r) => r.repo.id === selectedRepoId) || null,
+    [repos, selectedRepoId]
+  );
 
   const [hub, setHub] = useState<FrontendHubOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -587,32 +592,53 @@ export function FrontendSyncHubView({
       {/* Header & Project Sync Banner */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/30">
-                <ArrowLeftRight className="w-3 h-3" />
-                {isAr ? 'مزامنة Backend ↔ Frontend' : 'Sync Backend ↔ Frontend'}
-              </span>
-              {hub && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {hub.detectedFramework}
-                </span>
-              )}
-              {hub?.drift.latestVersion && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono rounded-md bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25">
-                  <GitCompareArrows className="w-3 h-3" />
-                  {hub.drift.latestVersion}
-                </span>
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/70 dark:bg-violet-950/35 flex items-center justify-center shrink-0">
+              {selectedRepo ? (
+                <StackLogoSvg
+                  id={
+                    selectedRepo.repo.templateId ||
+                    (selectedRepo.repo.kind === 'frontend' ? 'react-vite' : 'nestjs-node')
+                  }
+                  className="w-6 h-6"
+                />
+              ) : (
+                <ArrowLeftRight className="w-5 h-5 text-violet-600 dark:text-violet-400" />
               )}
             </div>
-            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-              {isAr ? 'مركز واجهات API والتزامن' : 'Frontend Hub & Contrats API'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isAr
-                ? 'استخرج كل نقاط النهاية والنماذج تلقائياً، اختبرها، وشارك حالة الدمج مباشرة مع فريق Backend.'
-                : 'Récupérez automatiquement tous les endpoints, modèles TypeScript, exemples JSON et variables publiques — et synchronisez votre avancement UI avec le Backend.'}
-            </p>
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                <span className="inline-flex items-center gap-1 font-medium text-violet-700 dark:text-violet-300">
+                  <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  {isAr ? 'مزامنة Backend ↔ Frontend' : 'Sync Backend ↔ Frontend'}
+                </span>
+                {hub && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                    <span className="font-mono text-slate-600 dark:text-slate-300">
+                      {hub.detectedFramework}
+                    </span>
+                  </>
+                )}
+                {hub?.drift.latestVersion && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-cyan-700 dark:text-cyan-300 tabular-nums">
+                      <GitCompareArrows className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      {hub.drift.latestVersion}
+                    </span>
+                  </>
+                )}
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+                {isAr ? 'مركز واجهات API والتزامن' : 'Frontend Hub & Contrats API'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? 'استخرج كل نقاط النهاية والنماذج تلقائياً، اختبرها، وشارك حالة الدمج مباشرة مع فريق Backend.'
+                  : 'Récupérez automatiquement tous les endpoints, modèles TypeScript, exemples JSON et variables publiques — et synchronisez votre avancement UI avec le Backend.'}
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
