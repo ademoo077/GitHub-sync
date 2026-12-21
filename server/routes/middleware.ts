@@ -191,6 +191,126 @@ export const enforceFrontendDevBoundary: express.RequestHandler = (req, res, nex
   next();
 };
 
+/**
+ * Enforces strict read-only least-privilege boundaries for the cellule-lead role:
+ * allows read-only visibility into projects, repositories, deployments, activity logs,
+ * non-secret component metadata, frontend-hub overview, and documentation, plus submitting
+ * and managing their own feedback/ideas. Blocks all infrastructure/secret reads and all
+ * other mutations with HTTP 403.
+ */
+export const enforceCelluleLeadBoundary: express.RequestHandler = (req, res, next) => {
+  const authReq = req as AuthRequest;
+  if (authReq.authRole !== 'cellule-lead') {
+    next();
+    return;
+  }
+
+  const fullPath = ((req.baseUrl || '') + (req.path || '')).replace(/\/+$/, '') || '/';
+  const method = req.method.toUpperCase();
+
+  // Feedbacks & Ideas: read all, create own, delete own (ownership enforced in feedbackService)
+  if (fullPath.startsWith('/api/feedbacks')) {
+    const allowRead = method === 'GET';
+    const allowCreate = method === 'POST' && fullPath === '/api/feedbacks';
+    const allowDeleteOwn = method === 'DELETE' && /^\/api\/feedbacks\/[^/]+$/.test(fullPath);
+    if (allowRead || allowCreate || allowDeleteOwn) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error:
+        'Mode lecture seule : le Responsable de la Cellule peut soumettre et supprimer ses propres idées uniquement.',
+    });
+    return;
+  }
+
+  // Strictly block sensitive infrastructure, secrets, database, container, and CI/CD endpoints
+  if (
+    fullPath.startsWith('/api/vault') ||
+    fullPath.startsWith('/api/db-studio') ||
+    fullPath.startsWith('/api/backups') ||
+    fullPath.startsWith('/api/nodes') ||
+    fullPath.startsWith('/api/observability') ||
+    fullPath.startsWith('/api/docker') ||
+    fullPath.startsWith('/api/secops') ||
+    fullPath.startsWith('/api/cicd')
+  ) {
+    res.status(403).json({
+      error:
+        'Accès restreint : le profil Responsable de la Cellule est en mode pilotage et lecture seule.',
+    });
+    return;
+  }
+
+  // Deployments: allow read-only overview of deployed services and stack templates
+  if (fullPath.startsWith('/api/deploy')) {
+    const allowDeployRead =
+      method === 'GET' &&
+      (fullPath === '/api/deploy/deployments' || fullPath === '/api/deploy/templates');
+    if (allowDeployRead) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: 'Mode lecture seule : les actions de déploiement sont réservées au SecOps.',
+    });
+    return;
+  }
+
+  // Repositories: block GitHub credentials & org catalog fetches; allow read-only metadata/files
+  if (fullPath.startsWith('/api/repos')) {
+    const isRestrictedRepoRoute =
+      fullPath.startsWith('/api/repos/github-status') ||
+      fullPath.startsWith('/api/repos/github-verify') ||
+      fullPath.startsWith('/api/repos/github-app') ||
+      fullPath.startsWith('/api/repos/github-pat') ||
+      fullPath.startsWith('/api/repos/github-org') ||
+      fullPath.startsWith('/api/repos/org-catalog');
+    if (isRestrictedRepoRoute) {
+      res.status(403).json({
+        error: 'Accès à la configuration GitHub et au catalogue restreint en lecture seule.',
+      });
+      return;
+    }
+    if (method !== 'GET') {
+      res.status(403).json({
+        error: 'Mode lecture seule : création et modification de dépôts désactivées.',
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  // Components: non-secret metadata GET only; explicitly block credential/secret endpoints
+  if (fullPath.startsWith('/api/components')) {
+    const lowerPath = fullPath.toLowerCase();
+    if (
+      method !== 'GET' ||
+      lowerPath.includes('credential') ||
+      lowerPath.includes('reveal') ||
+      lowerPath.includes('secret')
+    ) {
+      res.status(403).json({
+        error: 'Mode lecture seule : les identifiants et actions sur les composants sont protégés.',
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  // Default deny for any remaining non-GET mutations across projects, frontend-hub, etc.
+  if (method !== 'GET') {
+    res.status(403).json({
+      error: 'Mode lecture seule : action non autorisée pour le Responsable de la Cellule.',
+    });
+    return;
+  }
+
+  next();
+};
+
 export function sendSafeError(
   res: express.Response,
   err: unknown,

@@ -26,6 +26,7 @@ import { createGitGithubRouter } from './server/routes/gitGithubRoutes.ts';
 import { createInfraRouter } from './server/routes/infraRoutes.ts';
 import {
   type AuthRequest,
+  enforceCelluleLeadBoundary,
   enforceFrontendDevBoundary,
   requireAuth,
   requireSecOpsLead,
@@ -249,6 +250,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
       '/api/observability',
     ],
     enforceFrontendDevBoundary
+  );
+
+  // Strict read-only pilotage boundary for cellule-lead (allows submitting/deleting own feedback only)
+  app.use(
+    [
+      '/api/projects',
+      '/api/repos',
+      '/api/components',
+      '/api/deploy',
+      '/api/docker',
+      '/api/vault',
+      '/api/db-studio',
+      '/api/backups',
+      '/api/nodes',
+      '/api/secops',
+      '/api/cicd',
+      '/api/observability',
+      '/api/frontend-hub',
+      '/api/feedbacks',
+    ],
+    enforceCelluleLeadBoundary
   );
 
   // Modular API routers

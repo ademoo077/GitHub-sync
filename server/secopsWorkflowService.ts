@@ -4,7 +4,7 @@ import path from 'node:path';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { sanitizeSecretText } from './githubClient.ts';
 
-export type SecopsActorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
+export type SecopsActorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev' | 'cellule-lead';
 
 export type SecopsWorkflowState =
   | 'requested'
@@ -224,6 +224,7 @@ function assertSecopsLead(role: SecopsActorRole, actionLabel: string): void {
 export function normalizeActorRole(rawRole?: string): SecopsActorRole {
   if (rawRole === 'secops-lead') return 'secops-lead';
   if (rawRole === 'frontend-dev') return 'frontend-dev';
+  if (rawRole === 'cellule-lead') return 'cellule-lead';
   return 'backend-dev';
 }
 

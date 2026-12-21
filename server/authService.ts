@@ -8,15 +8,21 @@ import {
   withFileLock,
 } from './storageEngine.ts';
 
-export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
+export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev' | 'cellule-lead';
 
 function isValidOperatorRole(role: unknown): role is OperatorRole {
-  return role === 'secops-lead' || role === 'backend-dev' || role === 'frontend-dev';
+  return (
+    role === 'secops-lead' ||
+    role === 'backend-dev' ||
+    role === 'frontend-dev' ||
+    role === 'cellule-lead'
+  );
 }
 
 export function normalizeOperatorRole(role: unknown): OperatorRole {
   if (role === 'secops-lead') return 'secops-lead';
   if (role === 'frontend-dev') return 'frontend-dev';
+  if (role === 'cellule-lead') return 'cellule-lead';
   return 'backend-dev';
 }
 

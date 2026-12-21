@@ -124,7 +124,10 @@ export function createAuthRouter(): express.Router {
         {
           displayName: typeof displayName === 'string' ? displayName : undefined,
           role:
-            role === 'secops-lead' || role === 'backend-dev' || role === 'frontend-dev'
+            role === 'secops-lead' ||
+            role === 'backend-dev' ||
+            role === 'frontend-dev' ||
+            role === 'cellule-lead'
               ? role
               : undefined,
           active: typeof active === 'boolean' ? active : undefined,

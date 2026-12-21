@@ -78,17 +78,22 @@ export function DeveloperDocsView({
 
   const isBackendDev = userRole === 'backend-dev';
   const isFrontendDev = userRole === 'frontend-dev';
+  const isCelluleLead = userRole === 'cellule-lead';
   const roleLabel = isBackendDev
     ? isAr
       ? 'مطوّر Backend'
       : 'Développeur Backend'
-    : isFrontendDev
+    : isCelluleLead
       ? isAr
-        ? 'مطوّر Frontend'
-        : 'Développeur Frontend'
-      : isAr
-        ? 'مسؤول SecOps'
-        : 'Responsable SecOps';
+        ? 'مسؤول الخلية (قراءة فقط)'
+        : 'Responsable de la Cellule (Lecture seule)'
+      : isFrontendDev
+        ? isAr
+          ? 'مطوّر Frontend'
+          : 'Développeur Frontend'
+        : isAr
+          ? 'مسؤول SecOps'
+          : 'Responsable SecOps';
 
   return (
     <div className="space-y-8 max-w-4xl">

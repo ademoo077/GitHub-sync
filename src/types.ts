@@ -319,7 +319,7 @@ export interface RepoFileEntry {
   modifiedAt: string;
 }
 
-export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev';
+export type OperatorRole = 'secops-lead' | 'backend-dev' | 'frontend-dev' | 'cellule-lead';
 
 export interface TeamUserView {
   id: string;

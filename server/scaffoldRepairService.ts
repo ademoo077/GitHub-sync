@@ -235,6 +235,11 @@ export async function repairScaffoldViaPr(
   const kind = getTemplateKind(templateId);
 
   // Server-side RBAC check
+  if (options.actorRole === 'cellule-lead') {
+    throw new ScaffoldRepairForbiddenError(
+      'Le rôle Responsable de la Cellule est en lecture seule et ne peut pas modifier les dépôts.'
+    );
+  }
   if (options.actorRole === 'frontend-dev' && kind === 'backend') {
     throw new ScaffoldRepairForbiddenError(
       'Le rôle Développeur Frontend ne peut pas réparer le scaffolding d’un dépôt backend.'

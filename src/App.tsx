@@ -8,6 +8,7 @@ import {
   Container,
   Cpu,
   Database,
+  Eye,
   FileCode2,
   FileDown,
   Flame,
@@ -33,6 +34,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
@@ -41,6 +43,7 @@ import { AddRepoModal } from './components/AddRepoModal';
 import { BackupsView } from './components/BackupsView';
 import { BackendObservabilityView } from './components/BackendObservabilityView';
 import type { GuideNavigateTarget } from './components/BackendGuideView';
+import { CelluleDashboardView } from './components/CelluleDashboardView';
 import { DatabaseStudioView } from './components/DatabaseStudioView';
 import { DeleteProjectModal, type DeleteModalTarget } from './components/DeleteProjectModal';
 import { DeployStudioView, type DeploySubView } from './components/DeployStudioView';
@@ -84,6 +87,7 @@ import type {
 } from './types';
 
 type ActiveTab =
+  | 'cellule'
   | 'projects'
   | 'platforms'
   | 'deploy'
@@ -106,17 +110,19 @@ const NAV_ITEMS: ReadonlyArray<{
   secOpsOnly?: boolean;
   hideForFrontend?: boolean;
   devVisible?: boolean;
+  celluleVisible?: boolean;
 }> = [
-  { key: 'projects', labelFr: 'Projets', labelAr: 'المشاريع', icon: Folder, devVisible: true },
+  { key: 'cellule', labelFr: 'Pilotage', labelAr: 'القيادة', icon: TrendingUp, celluleVisible: true },
+  { key: 'projects', labelFr: 'Projets', labelAr: 'المشاريع', icon: Folder, devVisible: true, celluleVisible: true },
   { key: 'platforms', labelFr: 'Plateformes', labelAr: 'المنصات', icon: ShieldCheck, secOpsOnly: true },
   { key: 'deploy', labelFr: 'Déployer', labelAr: 'النشر', icon: Rocket, hideForFrontend: true },
   { key: 'frontend-hub', labelFr: 'API & Front', labelAr: 'API والواجهة', icon: LayoutTemplate },
   { key: 'sync', labelFr: 'Git Sync', labelAr: 'Git Sync', icon: GitBranch },
   { key: 'docker', labelFr: 'Docker', labelAr: 'Docker', icon: Container, hideForFrontend: true },
   { key: 'team', labelFr: 'Équipe', labelAr: 'الفريق', icon: Users, secOpsOnly: true },
-  { key: 'logs', labelFr: 'Activité', labelAr: 'النشاط', icon: ScrollText, devVisible: true },
-  { key: 'docs', labelFr: 'Documentation', labelAr: 'التوثيق', icon: BookOpen, devVisible: true },
-  { key: 'feedback', labelFr: 'Feedback', labelAr: 'الملاحظات', icon: MessageSquarePlus, devVisible: true },
+  { key: 'logs', labelFr: 'Activité', labelAr: 'النشاط', icon: ScrollText, devVisible: true, celluleVisible: true },
+  { key: 'docs', labelFr: 'Documentation', labelAr: 'التوثيق', icon: BookOpen, devVisible: true, celluleVisible: true },
+  { key: 'feedback', labelFr: 'Idées & Retours', labelAr: 'الأفكار والملاحظات', icon: MessageSquarePlus, devVisible: true, celluleVisible: true },
 ];
 
 export default function App() {
@@ -247,11 +253,25 @@ export default function App() {
     try {
       const s = await api.getAuthSession();
       setSessionState(s);
-      if (s.authenticated && s.role === 'backend-dev') {
-        setActiveTab((prev) => (prev === 'platforms' || prev === 'team' ? 'projects' : prev));
+      if (s.authenticated && s.role === 'cellule-lead') {
+        setActiveTab((prev) =>
+          prev === 'cellule' ||
+          prev === 'projects' ||
+          prev === 'logs' ||
+          prev === 'feedback' ||
+          prev === 'docs'
+            ? prev
+            : 'cellule'
+        );
+      } else if (s.authenticated && s.role === 'backend-dev') {
+        setActiveTab((prev) => (prev === 'platforms' || prev === 'team' || prev === 'cellule' ? 'projects' : prev));
       } else if (s.authenticated && s.role === 'frontend-dev') {
         setActiveTab((prev) =>
-          prev === 'platforms' || prev === 'team' || prev === 'deploy' || prev === 'docker'
+          prev === 'platforms' ||
+          prev === 'team' ||
+          prev === 'deploy' ||
+          prev === 'docker' ||
+          prev === 'cellule'
             ? 'projects'
             : prev
         );
@@ -293,7 +313,8 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     if (!sessionState.authenticated) return;
     try {
-      const canReadGhStatus = sessionState.role !== 'frontend-dev';
+      const canReadGhStatus =
+        sessionState.role !== 'frontend-dev' && sessionState.role !== 'cellule-lead';
       const [{ repos: repoList }, { logs: logList }, depRes, ghRes, projRes] = await Promise.all([
         api.listRepos(),
         api.getLogs(),
@@ -409,20 +430,32 @@ export default function App() {
   const userRole: OperatorRole = sessionState.role || 'secops-lead';
   const isSecOpsLead = userRole === 'secops-lead';
   const isFrontendDev = userRole === 'frontend-dev';
+  const isCelluleLead = userRole === 'cellule-lead';
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (isSecOpsLead) return true;
+    if (isCelluleLead) return Boolean(item.celluleVisible);
     // Ultra-simple 4-tab navigation for developers (Projets, Activité, Documentation, Feedback)
     return Boolean(item.devVisible);
   });
 
   useEffect(() => {
     if (!sessionState.authenticated) return;
-    if (!isSecOpsLead && (activeTab === 'platforms' || activeTab === 'team')) {
+    if (isCelluleLead) {
+      if (
+        activeTab !== 'cellule' &&
+        activeTab !== 'projects' &&
+        activeTab !== 'logs' &&
+        activeTab !== 'feedback' &&
+        activeTab !== 'docs'
+      ) {
+        setActiveTab('cellule');
+      }
+    } else if (!isSecOpsLead && (activeTab === 'platforms' || activeTab === 'team' || activeTab === 'cellule')) {
       setActiveTab('projects');
     } else if (isFrontendDev && (activeTab === 'deploy' || activeTab === 'docker')) {
       setActiveTab('projects');
     }
-  }, [activeTab, isFrontendDev, isSecOpsLead, sessionState.authenticated]);
+  }, [activeTab, isCelluleLead, isFrontendDev, isSecOpsLead, sessionState.authenticated]);
 
   const activeRepo = repos.find((r) => r.repo.id === selectedId) || repos[0] || null;
   const activeProject = selectedProjectId
@@ -436,6 +469,7 @@ export default function App() {
     if (
       !sessionState.authenticated ||
       isFrontendDev ||
+      isCelluleLead ||
       !activeRepo ||
       !activeRepo.repo.policy.driftIntervalMinutes
     ) {
@@ -491,8 +525,8 @@ export default function App() {
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
 
-    // Scope repo creation strictly inside an opened project
-    if (selectedProjectId) {
+    // Scope repo creation strictly inside an opened project (never for read-only cellule-lead)
+    if (!isCelluleLead && selectedProjectId) {
       items.push({
         id: 'act-new-repo',
         group: 'actions',
@@ -513,8 +547,12 @@ export default function App() {
         group: 'actions',
         label: isAr ? 'فتح المشاريع' : 'Ouvrir les projets',
         description: isAr
-          ? 'افتح مشروعاً لإضافة مستودع أو عرض مستودعاته'
-          : 'Ouvrez un projet pour consulter ou créer ses dépôts',
+          ? isCelluleLead
+            ? 'استعراض المشاريع والمستودعات بوضع القراءة فقط'
+            : 'افتح مشروعاً لإضافة مستودع أو عرض مستودعاته'
+          : isCelluleLead
+            ? 'Consulter les projets et dépôts en lecture seule'
+            : 'Ouvrez un projet pour consulter ou créer ses dépôts',
         keywords: 'repo add create projets folder dossier',
         icon: Folder,
         onSelect: () => {
@@ -523,7 +561,7 @@ export default function App() {
       });
     }
 
-    if (!isFrontendDev) {
+    if (!isFrontendDev && !isCelluleLead) {
       if (activeRepo) {
         items.push({
           id: 'act-sync',
@@ -669,6 +707,11 @@ export default function App() {
         keywords: `${r.repo.name} ${r.repo.id} ${r.repo.githubOwnerRepo || ''}`,
         icon: FolderGit2,
         onSelect: () => {
+          if (isCelluleLead) {
+            setSelectedProjectId(r.repo.projectId || 'proj-default');
+            setActiveTab('projects');
+            return;
+          }
           setSelectedId(r.repo.id);
           setActiveTab(isFrontendDev ? 'frontend-hub' : 'sync');
           pushToast({
@@ -688,6 +731,7 @@ export default function App() {
     darkMode,
     githubStatus?.defaultOrg,
     isAr,
+    isCelluleLead,
     isFrontendDev,
     isSecOpsLead,
     navigateRoute,
@@ -930,6 +974,8 @@ export default function App() {
               >
                 {isSecOpsLead ? (
                   <ShieldCheck className="w-4 h-4" />
+                ) : isCelluleLead ? (
+                  <Eye className="w-4 h-4" />
                 ) : isFrontendDev ? (
                   <Monitor className="w-4 h-4" />
                 ) : (
@@ -944,9 +990,11 @@ export default function App() {
                   className={`text-[11px] font-mono truncate ${
                     isFrontendDev
                       ? 'text-violet-600 dark:text-violet-400'
-                      : isSecOpsLead
-                        ? 'text-cyan-600 dark:text-cyan-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
+                      : isCelluleLead
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : isSecOpsLead
+                          ? 'text-cyan-600 dark:text-cyan-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
                   {isSecOpsLead ? (
@@ -954,6 +1002,12 @@ export default function App() {
                       <TechText text="مسؤول SecOps" />
                     ) : (
                       'Responsable SecOps'
+                    )
+                  ) : isCelluleLead ? (
+                    isAr ? (
+                      'مسؤول الخلية (قراءة فقط)'
+                    ) : (
+                      'Resp. Cellule (Lecture seule)'
                     )
                   ) : isFrontendDev ? (
                     isAr ? (
@@ -1144,7 +1198,9 @@ export default function App() {
                     className={`text-[11px] font-mono truncate ${
                       isFrontendDev
                         ? 'text-violet-600 dark:text-violet-400'
-                        : 'text-cyan-600 dark:text-cyan-400'
+                        : isCelluleLead
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-cyan-600 dark:text-cyan-400'
                     }`}
                   >
                     {isSecOpsLead ? (
@@ -1152,6 +1208,12 @@ export default function App() {
                         <TechText text="مسؤول SecOps" />
                       ) : (
                         'Responsable SecOps'
+                      )
+                    ) : isCelluleLead ? (
+                      isAr ? (
+                        'مسؤول الخلية (قراءة فقط)'
+                      ) : (
+                        'Resp. Cellule (Lecture seule)'
                       )
                     ) : isFrontendDev ? (
                       isAr ? (
@@ -1248,14 +1310,20 @@ export default function App() {
                     }
                     className="w-4 h-4 hidden sm:block shrink-0"
                   />
+                ) : activeTab === 'cellule' ? (
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 hidden sm:block shrink-0" />
                 ) : activeTab === 'projects' ? (
                   <Folder
                     className={`w-3.5 h-3.5 hidden sm:block shrink-0 ${
                       isFrontendDev
                         ? 'text-violet-600 dark:text-violet-400'
-                        : 'text-cyan-600 dark:text-cyan-400'
+                        : isCelluleLead
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-cyan-600 dark:text-cyan-400'
                     }`}
                   />
+                ) : isCelluleLead ? (
+                  <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 hidden sm:block shrink-0" />
                 ) : isFrontendDev ? (
                   <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 hidden sm:block shrink-0" />
                 ) : isSecOpsLead ? (
@@ -1403,6 +1471,24 @@ export default function App() {
               <div className="h-44 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
               <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0C121D] animate-pulse" />
             </div>
+          ) : activeTab === 'cellule' && (isCelluleLead || isSecOpsLead) ? (
+            <CelluleDashboardView
+              projects={projects}
+              repos={repos}
+              deployments={deployments}
+              logs={logs}
+              currentUsername={sessionState.username}
+              currentDisplayName={sessionState.displayName}
+              isAr={isAr}
+              realtimeTick={feedbackRealtimeTick}
+              onOpenProject={(projectId) => {
+                setSelectedProjectId(projectId);
+                setActiveTab('projects');
+              }}
+              onOpenTab={(tab) => setActiveTab(tab)}
+              onRefresh={refreshAll}
+              onNotify={(msg, isErr) => notify(msg, isErr)}
+            />
           ) : activeTab === 'projects' ? (
             <ProjectsWorkspaceView
               projects={projects}
@@ -1414,15 +1500,17 @@ export default function App() {
               loading={loading}
               onSelectProject={setSelectedProjectId}
               onOpenCreateRepo={(projectId) => {
+                if (isCelluleLead) return;
                 setAddRepoProjectId(projectId);
                 setAddModalOpen(true);
               }}
               onOpenRepo={(detail) => {
+                if (isCelluleLead) return;
                 setSelectedId(detail.repo.id);
                 setActiveTab(isFrontendDev ? 'frontend-hub' : 'sync');
               }}
               onDeployRepo={
-                !isFrontendDev
+                !isFrontendDev && !isCelluleLead
                   ? (detail) => {
                       setSelectedId(detail.repo.id);
                       setDeployPreselectRepoId(detail.repo.id);
@@ -1432,6 +1520,7 @@ export default function App() {
                   : undefined
               }
               onDeleteRepo={(detail) => {
+                if (isCelluleLead) return;
                 setDeleteTarget({
                   mode: 'repo',
                   repo: detail,

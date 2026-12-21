@@ -32,18 +32,21 @@ const ROLE_LABELS: Record<OperatorRole, string> = {
   'secops-lead': 'Responsable SecOps',
   'backend-dev': 'Développeur Backend',
   'frontend-dev': 'Développeur Frontend',
+  'cellule-lead': 'Responsable de la Cellule',
 };
 
 const ROLE_SHORT_LABELS: Record<OperatorRole, string> = {
   'secops-lead': 'SecOps',
   'backend-dev': 'Backend Dev',
   'frontend-dev': 'Frontend Dev',
+  'cellule-lead': 'Resp. Cellule',
 };
 
 const ROLE_SUMMARIES: Record<OperatorRole, string> = {
   'secops-lead': 'Accès complet : sécurité, pare-feu, SSL, déploiements, Git Sync et gestion des comptes.',
   'backend-dev': 'Crée, déploie et publie les projets & APIs. Bloqué sur pare-feu, SSL et gestion d’équipe.',
   'frontend-dev': 'Explore les endpoints, modèles TS, env public, tests API et sync UI. Lecture seule sur Git.',
+  'cellule-lead': 'Pilotage exécutif en lecture seule : suivi d’avancement, déploiements, rapports CSV et boîte à idées.',
 };
 
 const PERMISSION_MATRIX: ReadonlyArray<{
@@ -53,7 +56,19 @@ const PERMISSION_MATRIX: ReadonlyArray<{
   devAllowed: boolean;
   frontendDev: string;
   frontAllowed: boolean;
+  celluleLead: string;
+  celluleAllowed: boolean;
 }> = [
+  {
+    domain: 'Pilotage exécutif, rapports CSV & Idées',
+    secops: 'Complet',
+    backendDev: 'Soumettre idées / feedback',
+    devAllowed: true,
+    frontendDev: 'Soumettre idées / feedback',
+    frontAllowed: true,
+    celluleLead: 'Tableau dédié + Idées (lecture seule)',
+    celluleAllowed: true,
+  },
   {
     domain: 'Frontend Hub : Endpoints, Contrats & Exports',
     secops: 'Complet',
@@ -61,6 +76,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: true,
     frontendDev: 'Explorer, tester, suivre UI & demandes',
     frontAllowed: true,
+    celluleLead: 'Lecture seule (403 sur mutations)',
+    celluleAllowed: false,
   },
   {
     domain: 'Déploiement Multi-Stacks & Blue/Green',
@@ -69,6 +86,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: true,
     frontendDev: 'Lecture URLs / ports actifs',
     frontAllowed: false,
+    celluleLead: 'Lecture seule (statut & ports)',
+    celluleAllowed: false,
   },
   {
     domain: 'Studio Docker : Images, Buildx & Conteneurs',
@@ -77,6 +96,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: true,
     frontendDev: 'Bloqué (403 Forbidden)',
     frontAllowed: false,
+    celluleLead: 'Bloqué (403 Forbidden)',
+    celluleAllowed: false,
   },
   {
     domain: 'Git Sync : Fichiers, Diff & Historique',
@@ -85,6 +106,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: true,
     frontendDev: 'Lecture seule (suivi contrats)',
     frontAllowed: true,
+    celluleLead: 'Lecture projets & journaux',
+    celluleAllowed: false,
   },
   {
     domain: 'Coffre .env applicatif & Sauvegardes DB',
@@ -93,6 +116,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: true,
     frontendDev: '.env.example public uniquement (403)',
     frontAllowed: false,
+    celluleLead: 'Bloqué (403 Forbidden)',
+    celluleAllowed: false,
   },
   {
     domain: 'Audit Sécurité, Pare-feu UFW & Nginx/SSL',
@@ -101,6 +126,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: false,
     frontendDev: 'Bloqué (403 Forbidden)',
     frontAllowed: false,
+    celluleLead: 'Bloqué (403 Forbidden)',
+    celluleAllowed: false,
   },
   {
     domain: 'Gestion des comptes & attribution des rôles',
@@ -109,6 +136,8 @@ const PERMISSION_MATRIX: ReadonlyArray<{
     devAllowed: false,
     frontendDev: 'Bloqué (403 Forbidden)',
     frontAllowed: false,
+    celluleLead: 'Bloqué (403 Forbidden)',
+    celluleAllowed: false,
   },
 ];
 
@@ -270,6 +299,7 @@ export function TeamManagementView({
   const secopsCount = users.filter((u) => u.role === 'secops-lead' && u.active).length;
   const devCount = users.filter((u) => u.role === 'backend-dev' && u.active).length;
   const frontCount = users.filter((u) => u.role === 'frontend-dev' && u.active).length;
+  const celluleCount = users.filter((u) => u.role === 'cellule-lead' && u.active).length;
 
   return (
     <div className="space-y-6">
@@ -293,6 +323,10 @@ export function TeamManagementView({
               <span aria-hidden="true">·</span>
               <span className="text-violet-600 dark:text-violet-400 font-medium">
                 {frontCount} Frontend Dev
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-600 dark:text-amber-400 font-medium">
+                {celluleCount} Resp. Cellule
               </span>
             </div>
           </div>
@@ -374,7 +408,7 @@ export function TeamManagementView({
               <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Rôle attribué
               </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setRole('frontend-dev')}
@@ -398,6 +432,18 @@ export function TeamManagementView({
                 >
                   <Code2 className="w-3.5 h-3.5 shrink-0" />
                   Backend Dev
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('cellule-lead')}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-2.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    role === 'cellule-lead'
+                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  Resp. Cellule
                 </button>
                 <button
                   type="button"
@@ -502,8 +548,8 @@ export function TeamManagementView({
                 />
               </div>
 
-              <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800 rounded-lg">
-                {(['all', 'secops-lead', 'backend-dev', 'frontend-dev'] as const).map((f) => (
+              <div className="inline-flex flex-wrap items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800 rounded-lg">
+                {(['all', 'secops-lead', 'backend-dev', 'frontend-dev', 'cellule-lead'] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -544,6 +590,8 @@ export function TeamManagementView({
                       <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {u.role === 'secops-lead' ? (
                           <ShieldCheck className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                        ) : u.role === 'cellule-lead' ? (
+                          <Eye className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                         ) : u.role === 'frontend-dev' ? (
                           <LayoutTemplate className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
                         ) : (
@@ -594,6 +642,7 @@ export function TeamManagementView({
                         >
                           <option value="frontend-dev">Frontend Dev</option>
                           <option value="backend-dev">Backend Dev</option>
+                          <option value="cellule-lead">Resp. Cellule (Lecture seule)</option>
                           <option value="secops-lead">SecOps Lead</option>
                         </select>
                         <button
@@ -710,7 +759,8 @@ export function TeamManagementView({
                 <th className="py-2.5 pr-4 font-semibold">Domaine fonctionnel</th>
                 <th className="py-2.5 px-3 font-semibold">SecOps Lead</th>
                 <th className="py-2.5 px-3 font-semibold">Backend Dev</th>
-                <th className="py-2.5 pl-3 font-semibold">Frontend Dev</th>
+                <th className="py-2.5 px-3 font-semibold">Frontend Dev</th>
+                <th className="py-2.5 pl-3 font-semibold">Resp. Cellule</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
@@ -742,7 +792,7 @@ export function TeamManagementView({
                     </span>
                   </td>
                   <td
-                    className={`py-3 pl-3 font-medium ${
+                    className={`py-3 px-3 font-medium ${
                       row.frontAllowed
                         ? 'text-violet-600 dark:text-violet-400'
                         : 'text-slate-500 dark:text-slate-400'
@@ -755,6 +805,22 @@ export function TeamManagementView({
                         <Lock className="w-3.5 h-3.5 shrink-0 text-amber-500" />
                       )}
                       {row.frontendDev}
+                    </span>
+                  </td>
+                  <td
+                    className={`py-3 pl-3 font-medium ${
+                      row.celluleAllowed
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {row.celluleAllowed ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                      )}
+                      {row.celluleLead}
                     </span>
                   </td>
                 </tr>

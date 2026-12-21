@@ -276,6 +276,7 @@ function getInitials(name: string): string {
 
 function RoleIcon({ role, className }: { role: OperatorRole; className: string }) {
   if (role === 'secops-lead') return <ShieldCheck className={className} />;
+  if (role === 'cellule-lead') return <Eye className={className} />;
   if (role === 'frontend-dev') return <Monitor className={className} />;
   return <Server className={className} />;
 }

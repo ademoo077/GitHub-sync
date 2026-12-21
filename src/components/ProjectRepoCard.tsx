@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Eye,
   FolderInput,
   GitBranch,
   Globe,
@@ -214,18 +215,25 @@ export function ProjectRepoCard({
 
       <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onOpenRepo(detail)}
-            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 ${
-              isFrontend
-                ? 'bg-slate-900 hover:bg-slate-800 dark:bg-violet-600 dark:hover:bg-violet-500'
-                : 'bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500'
-            }`}
-          >
-            <span>{isAr ? 'فتح' : 'Ouvrir'}</span>
-            <ArrowUpRight className="w-3.5 h-3.5 rtl:-scale-x-100" aria-hidden="true" />
-          </button>
+          {userRole === 'cellule-lead' ? (
+            <span className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isAr ? 'قراءة فقط' : 'Lecture seule'}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenRepo(detail)}
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 ${
+                isFrontend
+                  ? 'bg-slate-900 hover:bg-slate-800 dark:bg-violet-600 dark:hover:bg-violet-500'
+                  : 'bg-slate-900 hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500'
+              }`}
+            >
+              <span>{isAr ? 'فتح' : 'Ouvrir'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5 rtl:-scale-x-100" aria-hidden="true" />
+            </button>
+          )}
           {onDeployRepo && (
             <button
               type="button"

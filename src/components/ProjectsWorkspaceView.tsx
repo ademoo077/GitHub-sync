@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
+  Eye,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -73,6 +74,7 @@ export function ProjectsWorkspaceView({
   const isSecOpsLead = userRole === 'secops-lead';
   const isFrontendDev = userRole === 'frontend-dev';
   const isBackendDev = userRole === 'backend-dev';
+  const isCelluleLead = userRole === 'cellule-lead';
 
   const activeProject = useMemo(
     () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
@@ -148,13 +150,17 @@ export function ProjectsWorkspaceView({
   const roleAccent = isFrontendDev ? 'violet' : 'cyan';
   const roleLabel = isSecOpsLead
     ? 'SecOps Lead'
-    : isFrontendDev
+    : isCelluleLead
       ? isAr
-        ? 'مطوّر Frontend'
-        : 'Profil Frontend'
-      : isAr
-        ? 'مطوّر Backend'
-        : 'Profil Backend';
+        ? 'مسؤول الخلية (قراءة فقط)'
+        : 'Resp. Cellule (Lecture seule)'
+      : isFrontendDev
+        ? isAr
+          ? 'مطوّر Frontend'
+          : 'Profil Frontend'
+        : isAr
+          ? 'مطوّر Backend'
+          : 'Profil Backend';
 
   const openCreateDialog = () => {
     setDialogTarget(null);
@@ -365,15 +371,27 @@ export function ProjectsWorkspaceView({
                     {isAr ? 'إعادة تسمية' : 'Renommer'}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onOpenCreateRepo(activeProject.id)}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {isAr ? 'مستودع جديد' : 'Nouveau dépôt'}
-                </button>
+                {isCelluleLead ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+                    <Eye className="w-3.5 h-3.5" />
+                    {isAr ? 'وضع القراءة فقط' : 'Lecture seule'}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCreateRepo(activeProject.id)}
+                    className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {isAr ? 'مستودع جديد' : 'Nouveau dépôt'}
+                  </button>
+                )}
               </>
+            ) : isCelluleLead ? (
+              <span className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+                <Eye className="w-3.5 h-3.5" />
+                {isAr ? 'وضع القراءة فقط' : 'Lecture seule'}
+              </span>
             ) : (
               <button
                 type="button"
@@ -415,6 +433,8 @@ export function ProjectsWorkspaceView({
               <div className="ms-auto inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
                 {isSecOpsLead ? (
                   <ShieldCheck className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+                ) : isCelluleLead ? (
+                  <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                 ) : isFrontendDev ? (
                   <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
                 ) : (
@@ -624,6 +644,8 @@ export function ProjectsWorkspaceView({
             <div className="ms-auto inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium">
               {isSecOpsLead ? (
                 <ShieldCheck className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
+              ) : isCelluleLead ? (
+                <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
               ) : isFrontendDev ? (
                 <Monitor className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
               ) : (
