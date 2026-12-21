@@ -795,7 +795,8 @@ export const api = {
   listDeployments: () => request<{ deployments: PlatformDeploymentRecord[] }>('/api/deploy/deployments'),
 
   deployPlatform: (payload: {
-    sourceMode: 'template' | 'github';
+    sourceMode: 'template' | 'github' | 'existing';
+    existingRepoId?: string;
     templateId?: StackTemplateId;
     githubUrl?: string;
     branch?: string;

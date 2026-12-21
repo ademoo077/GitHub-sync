@@ -138,6 +138,7 @@ export default function App() {
   const [logs, setLogs] = useState<SyncLogEntry[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('projects');
   const [deploySubView, setDeploySubView] = useState<DeploySubView>('catalog');
+  const [deployPreselectRepoId, setDeployPreselectRepoId] = useState<string | null>(null);
   const [platformsSubView, setPlatformsSubView] = useState<PlatformsSubView>('probes');
   const [dockerSubView, setDockerSubView] = useState<DockerSubView>('containers');
   const [obsContainerId, setObsContainerId] = useState<string | null>(null);
@@ -1406,6 +1407,7 @@ export default function App() {
             <ProjectsWorkspaceView
               projects={projects}
               repos={repos}
+              deployments={deployments}
               selectedProjectId={selectedProjectId}
               userRole={userRole}
               isAr={isAr}
@@ -1419,6 +1421,16 @@ export default function App() {
                 setSelectedId(detail.repo.id);
                 setActiveTab(isFrontendDev ? 'frontend-hub' : 'sync');
               }}
+              onDeployRepo={
+                !isFrontendDev
+                  ? (detail) => {
+                      setSelectedId(detail.repo.id);
+                      setDeployPreselectRepoId(detail.repo.id);
+                      setDeploySubView('catalog');
+                      setActiveTab('deploy');
+                    }
+                  : undefined
+              }
               onDeleteRepo={(detail) => {
                 setDeleteTarget({
                   mode: 'repo',
@@ -1491,8 +1503,11 @@ export default function App() {
           ) : activeTab === 'deploy' && !isFrontendDev ? (
             <DeployStudioView
               userRole={userRole}
+              projects={projects}
               repos={repos}
               activeRepoId={selectedId}
+              preselectedRepoId={deployPreselectRepoId}
+              onConsumePreselect={() => setDeployPreselectRepoId(null)}
               subView={deploySubView}
               onChangeSubView={setDeploySubView}
               onSelectRepo={setSelectedId}

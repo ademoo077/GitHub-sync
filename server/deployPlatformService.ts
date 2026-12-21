@@ -86,7 +86,7 @@ export interface PlatformDeploymentRecord {
   repoId: string;
   name: string;
   domain: string;
-  sourceMode: 'template' | 'github';
+  sourceMode: 'template' | 'github' | 'existing';
   templateId: StackTemplateId | null;
   githubRepoUrl?: string | null;
   environment: VaultEnvironment;
@@ -791,7 +791,8 @@ export async function tryInstallStackDependencies(
 }
 
 export async function deployPlatform(input: {
-  sourceMode: 'template' | 'github';
+  sourceMode: 'template' | 'github' | 'existing';
+  existingRepoId?: string;
   templateId?: StackTemplateId;
   githubUrl?: string;
   branch?: string;
@@ -868,38 +869,68 @@ export async function deployPlatform(input: {
 
   const shouldCreateGithub = input.sourceMode === 'template' && Boolean(input.createGithubRepo);
 
-  // 1. Provision Git repository workspace (Clone GitHub, Create GitHub Repo, or Local Sandbox)
-  const repoDetail = await addRepo({
-    name,
-    mode:
-      input.sourceMode === 'github'
-        ? 'github'
-        : shouldCreateGithub
-        ? 'github-create'
-        : 'sandbox',
-    remoteUrl: input.githubUrl,
-    branch: input.branch,
-    token: input.token,
-    githubRepoName: input.githubRepoName?.trim() || slug,
-    description: `${name} (${input.sourceMode === 'template' ? initialTemplate.name : 'GitHub Import'}) — ${domain}`,
-    privateRepo: input.githubPrivate !== false,
-    org: input.githubOrg,
-    skipInitialPush: shouldCreateGithub,
-  });
-  const repoId = repoDetail.repo.id;
-  const repoDir = path.resolve(getWorkspacesRoot(), repoId);
-  if (!repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
-    throw new Error('Répertoire de déploiement hors périmètre.');
-  }
-  const workspacePath =
-    path.relative(process.cwd(), repoDir) || `.git-sync-workspaces/${repoId}`;
+  // 1. Provision or reuse Git repository workspace (Existing Project, Clone GitHub, Create GitHub Repo, or Local Sandbox)
+  let repoId: string;
+  let repoDir: string;
+  let workspacePath: string;
+  let githubOwnerRepo: string | null = null;
+  let activeBranchName = input.branch || 'main';
 
-  // Detect real stack when importing from GitHub (unless user specified a template override)
+  if (input.sourceMode === 'existing') {
+    const requestedId = (input.existingRepoId || '').trim();
+    if (!requestedId || !SAFE_ID_REGEX.test(requestedId)) {
+      throw new Error('Sélectionnez un dépôt existant valide à déployer.');
+    }
+    const existingCtx = await getRepoInternalContext(requestedId);
+    const resolvedDir = path.resolve(existingCtx.repo.localPath);
+    const workspacesRoot = getWorkspacesRoot();
+    if (resolvedDir !== workspacesRoot && !resolvedDir.startsWith(workspacesRoot + path.sep)) {
+      throw new Error('Répertoire de déploiement hors périmètre.');
+    }
+    await fs.access(resolvedDir).catch(() => {
+      throw new Error(`L’espace local du dépôt « ${existingCtx.repo.name} » est introuvable.`);
+    });
+    repoId = existingCtx.repo.id;
+    repoDir = resolvedDir;
+    workspacePath =
+      path.relative(process.cwd(), repoDir) || `.git-sync-workspaces/${repoId}`;
+    githubOwnerRepo = existingCtx.repo.githubOwnerRepo || null;
+    activeBranchName = input.branch?.trim() || existingCtx.repo.branch || 'main';
+  } else {
+    const repoDetail = await addRepo({
+      name,
+      mode:
+        input.sourceMode === 'github'
+          ? 'github'
+          : shouldCreateGithub
+          ? 'github-create'
+          : 'sandbox',
+      remoteUrl: input.githubUrl,
+      branch: input.branch,
+      token: input.token,
+      githubRepoName: input.githubRepoName?.trim() || slug,
+      description: `${name} (${input.sourceMode === 'template' ? initialTemplate.name : 'GitHub Import'}) — ${domain}`,
+      privateRepo: input.githubPrivate !== false,
+      org: input.githubOrg,
+      skipInitialPush: shouldCreateGithub,
+    });
+    repoId = repoDetail.repo.id;
+    repoDir = path.resolve(getWorkspacesRoot(), repoId);
+    if (!repoDir.startsWith(getWorkspacesRoot() + path.sep)) {
+      throw new Error('Répertoire de déploiement hors périmètre.');
+    }
+    workspacePath =
+      path.relative(process.cwd(), repoDir) || `.git-sync-workspaces/${repoId}`;
+    githubOwnerRepo = repoDetail.repo.githubOwnerRepo || null;
+    activeBranchName = input.branch || repoDetail.currentBranch || 'main';
+  }
+
+  // Detect real stack when importing from GitHub or reusing an existing project repo
   let template = initialTemplate;
   let containerPort = initialTemplate.defaultPort;
   let healthPath = initialTemplate.healthPath;
 
-  if (input.sourceMode === 'github') {
+  if (input.sourceMode === 'github' || input.sourceMode === 'existing') {
     const detected = await detectRepoStackHint(repoDir);
     const detectedTpl = STACK_TEMPLATES.find((t) => t.id === detected.templateId);
     if (input.templateId) {
@@ -986,7 +1017,7 @@ export async function deployPlatform(input: {
       domain,
       template,
       environment,
-      branch: input.branch || repoDetail.currentBranch || 'main',
+      branch: activeBranchName,
       proxyEngine,
       containerPort,
       hostPort: allocatedHostPort,
@@ -1033,7 +1064,7 @@ export async function deployPlatform(input: {
           port: containerPort,
           healthPath,
           proxyEngine,
-          branch: input.branch || repoDetail.currentBranch || 'main',
+          branch: activeBranchName,
           previewDomainBase: domain,
         })
       )
@@ -1074,8 +1105,8 @@ export async function deployPlatform(input: {
   }
 
   // Commit provisioned infra, CI/CD & scaffold files and push to origin
-  let githubPushNote = repoDetail.repo.githubOwnerRepo
-    ? `Dépôt GitHub ${repoDetail.repo.githubOwnerRepo} prêt`
+  let githubPushNote = githubOwnerRepo
+    ? `Dépôt GitHub ${githubOwnerRepo} prêt`
     : `${repoId} initialisé (${workspacePath})`;
   let githubPushStatus: BlueGreenStep['status'] = 'ok';
 
@@ -1084,10 +1115,12 @@ export async function deployPlatform(input: {
       repoId,
       `feat(deploy): scaffolding ${template.name} + CI/CD (${domain})`
     );
-    if (repoDetail.repo.githubOwnerRepo) {
+    if (githubOwnerRepo) {
       githubPushNote = pushRes.pushed
-        ? `Dépôt GitHub créé & code + CI/CD poussés (${repoDetail.repo.githubOwnerRepo})`
-        : `Dépôt GitHub créé (${repoDetail.repo.githubOwnerRepo}) — push différé (${pushRes.error || 'à synchroniser'})`;
+        ? input.sourceMode === 'existing'
+          ? `Overlay infra ajouté & poussé sur ${githubOwnerRepo}`
+          : `Dépôt GitHub créé & code + CI/CD poussés (${githubOwnerRepo})`
+        : `Dépôt GitHub ${githubOwnerRepo} — push différé (${pushRes.error || 'à synchroniser'})`;
       if (!pushRes.pushed) githubPushStatus = 'warning';
     }
   } catch {
@@ -1104,7 +1137,7 @@ export async function deployPlatform(input: {
     domain,
     sourceMode: input.sourceMode,
     template,
-    githubOwnerRepo: repoDetail.repo.githubOwnerRepo,
+    githubOwnerRepo,
     environment,
     targetNode,
     proxyEngine,
@@ -1138,7 +1171,7 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
   name: string;
   slug: string;
   domain: string;
-  sourceMode: 'template' | 'github';
+  sourceMode: 'template' | 'github' | 'existing';
   template: DeployTemplateInfo;
   githubOwnerRepo?: string | null;
   environment: VaultEnvironment;

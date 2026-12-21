@@ -54,6 +54,7 @@ import type {
   OperatorRole,
   PlatformDeploymentRecord,
   PreviewEnvironmentRecord,
+  ProjectWithCounts,
   RepoStatusDetail,
   RepoWorkflowState,
   RuntimeHardeningReportItem,
@@ -72,8 +73,11 @@ export type DeploySubView = 'catalog' | 'secops' | 'cicd' | 'bluegreen' | 'vault
 
 interface DeployStudioViewProps {
   userRole: OperatorRole;
+  projects?: ProjectWithCounts[];
   repos: RepoStatusDetail[];
   activeRepoId: string;
+  preselectedRepoId?: string | null;
+  onConsumePreselect?: () => void;
   subView: DeploySubView;
   onChangeSubView: (v: DeploySubView) => void;
   onSelectRepo?: (repoId: string) => void;
@@ -92,8 +96,11 @@ function formatBytes(bytes: number): string {
 
 export function DeployStudioView({
   userRole,
+  projects = [],
   repos,
   activeRepoId,
+  preselectedRepoId,
+  onConsumePreselect,
   subView,
   onChangeSubView,
   onSelectRepo,
@@ -113,7 +120,14 @@ export function DeployStudioView({
   const [loading, setLoading] = useState(true);
 
   // Deploy Wizard State
-  const [sourceMode, setSourceMode] = useState<'template' | 'github'>('template');
+  const [sourceMode, setSourceMode] = useState<'existing' | 'template' | 'github'>(
+    preselectedRepoId ? 'existing' : 'template'
+  );
+  const [selectedExistingRepoId, setSelectedExistingRepoId] = useState<string>(
+    preselectedRepoId || ''
+  );
+  const [existingRepoQuery, setExistingRepoQuery] = useState('');
+  const [existingDeployFilter, setExistingDeployFilter] = useState<'all' | 'undeployed' | 'deployed'>('all');
   const [selectedTemplate, setSelectedTemplate] = useState<StackTemplateId>('nestjs-node');
   const [githubUrl, setGithubUrl] = useState('');
   const [githubBranch, setGithubBranch] = useState('main');
@@ -393,6 +407,42 @@ export function DeployStudioView({
     setDepMemMb(tpl.recommendedMemoryMb);
   };
 
+  const applyExistingRepoSelection = useCallback(
+    (detail: RepoStatusDetail) => {
+      setSourceMode('existing');
+      setSelectedExistingRepoId(detail.repo.id);
+      setDepName(detail.repo.name);
+      const slug =
+        detail.repo.name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 28) || 'app-service';
+      setDepDomain(`${slug}.alger.dz`);
+      setGithubBranch(detail.currentBranch || detail.repo.branch || 'main');
+      setDepPortInput('');
+      if (detail.repo.templateId) {
+        const matchedTpl = templates.find((t) => t.id === detail.repo.templateId);
+        if (matchedTpl) {
+          setSelectedTemplate(matchedTpl.id);
+          setDepCpu(matchedTpl.recommendedCpu);
+          setDepMemMb(matchedTpl.recommendedMemoryMb);
+        }
+      }
+    },
+    [templates]
+  );
+
+  // Consume one-shot preselection when navigating from Projets -> "Déployer"
+  useEffect(() => {
+    if (!preselectedRepoId) return;
+    const found = repos.find((r) => r.repo.id === preselectedRepoId);
+    if (!found) return;
+    applyExistingRepoSelection(found);
+    onConsumePreselect?.();
+  }, [applyExistingRepoSelection, onConsumePreselect, preselectedRepoId, repos]);
+
   const suggestedSlug = depName
     .trim()
     .toLowerCase()
@@ -401,6 +451,10 @@ export function DeployStudioView({
 
   const handleDeploySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sourceMode === 'existing' && !selectedExistingRepoId) {
+      onNotify('Sélectionnez un dépôt dans vos projets créés avant de déployer.', true);
+      return;
+    }
     if (!depName.trim() || !depDomain.trim()) {
       onNotify('Nom de la plateforme et domaine requis.', true);
       return;
@@ -412,15 +466,27 @@ export function DeployStudioView({
           ? useCustomImportPat || !githubStatus?.envTokenConfigured
             ? githubToken.trim() || undefined
             : undefined
-          : createGithubRepo && (useCustomAutoPat || !githubStatus?.envTokenConfigured) && autoGithubPat.trim()
+          : sourceMode === 'template' &&
+            createGithubRepo &&
+            (useCustomAutoPat || !githubStatus?.envTokenConfigured) &&
+            autoGithubPat.trim()
           ? autoGithubPat.trim()
           : undefined;
       const parsedPort = depPortInput.trim() ? Number(depPortInput.trim()) : undefined;
       const { deployment } = await api.deployPlatform({
         sourceMode,
-        templateId: sourceMode === 'template' ? selectedTemplate : undefined,
+        existingRepoId: sourceMode === 'existing' ? selectedExistingRepoId : undefined,
+        templateId:
+          sourceMode === 'template'
+            ? selectedTemplate
+            : sourceMode === 'existing'
+            ? repos.find((r) => r.repo.id === selectedExistingRepoId)?.repo.templateId as StackTemplateId | undefined
+            : undefined,
         githubUrl: sourceMode === 'github' ? githubUrl.trim() : undefined,
-        branch: sourceMode === 'github' ? githubBranch.trim() : undefined,
+        branch:
+          sourceMode === 'github' || sourceMode === 'existing'
+            ? githubBranch.trim() || undefined
+            : undefined,
         token: effectiveToken,
         createGithubRepo: sourceMode === 'template' ? createGithubRepo : false,
         githubRepoName:
@@ -453,6 +519,7 @@ export function DeployStudioView({
       setDepName('');
       setDepDomain('');
       setDepPortInput('');
+      setSelectedExistingRepoId('');
       setGithubUrl('');
       setGithubToken('');
       setGithubRepoName('');
@@ -464,7 +531,9 @@ export function DeployStudioView({
       setDepHealthUrl('');
       await Promise.all([loadCoreData(), onRefreshRepos()]);
       onNotify(
-        deployment.githubRepoUrl
+        sourceMode === 'existing'
+          ? `Projet existant « ${deployment.name} » déployé sur ${deployment.domain} (port :${deployment.appPort}) sans recréer de dépôt.`
+          : deployment.githubRepoUrl
           ? `Projet ${deployment.name} créé (${deployment.workspacePath || deployment.repoId}) et poussé sur GitHub.`
           : `Projet ${deployment.name} créé dans ${deployment.workspacePath || deployment.repoId} (port :${deployment.appPort}).`
       );
@@ -1093,25 +1162,37 @@ export function DeployStudioView({
                   Génère le code starter, Dockerfile multi-stage, docker-compose.yml durci, pipeline CI/CD et coffre .env.
                 </p>
               </div>
-              <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800">
+              <div className="inline-flex flex-wrap p-1 rounded-lg bg-slate-100 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSourceMode('existing')}
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    sourceMode === 'existing'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                  <span>Projets créés ({repos.length})</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setSourceMode('template')}
-                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     sourceMode === 'template'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  Catalogue ({templates.length} Stacks)
+                  Nouveau ({templates.length} Stacks)
                 </button>
                 <button
                   type="button"
                   onClick={() => setSourceMode('github')}
-                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     sourceMode === 'github'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   Depuis GitHub
@@ -1119,7 +1200,241 @@ export function DeployStudioView({
               </div>
             </div>
 
-            {sourceMode === 'template' ? (
+            {sourceMode === 'existing' ? (() => {
+              const projectNameById = new Map<string, string>();
+              for (const p of projects) {
+                projectNameById.set(p.id, p.name);
+              }
+              const deploymentsByRepo = new Map<string, PlatformDeploymentRecord[]>();
+              for (const dep of deployments) {
+                const list = deploymentsByRepo.get(dep.repoId) || [];
+                list.push(dep);
+                deploymentsByRepo.set(dep.repoId, list);
+              }
+              const undeployedCount = repos.filter((r) => !deploymentsByRepo.has(r.repo.id)).length;
+              const deployedCount = repos.length - undeployedCount;
+              const q = existingRepoQuery.trim().toLowerCase();
+              const visibleRepos = repos.filter((r) => {
+                const isDeployed = deploymentsByRepo.has(r.repo.id);
+                if (existingDeployFilter === 'undeployed' && isDeployed) return false;
+                if (existingDeployFilter === 'deployed' && !isDeployed) return false;
+                if (!q) return true;
+                const projName = projectNameById.get(r.repo.projectId || 'proj-default') || '';
+                return (
+                  r.repo.name.toLowerCase().includes(q) ||
+                  (r.repo.githubOwnerRepo || '').toLowerCase().includes(q) ||
+                  (r.repo.templateId || '').toLowerCase().includes(q) ||
+                  projName.toLowerCase().includes(q)
+                );
+              });
+              const chosenDetail = repos.find((r) => r.repo.id === selectedExistingRepoId) || null;
+              const chosenDeps = chosenDetail ? deploymentsByRepo.get(chosenDetail.repo.id) || [] : [];
+              const siblingRepos = chosenDetail
+                ? repos.filter(
+                    (r) =>
+                      r.repo.id !== chosenDetail.repo.id &&
+                      (r.repo.projectId || 'proj-default') ===
+                        (chosenDetail.repo.projectId || 'proj-default')
+                  )
+                : [];
+
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: `Tous (${repos.length})` },
+                          { id: 'undeployed', label: `À déployer (${undeployedCount})` },
+                          { id: 'deployed', label: `Déjà déployés (${deployedCount})` },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setExistingDeployFilter(f.id)}
+                          className={`px-3 min-h-[36px] text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 tabular-nums transition-colors cursor-pointer ${
+                            existingDeployFilter === f.id
+                              ? 'border-cyan-500/50 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={existingRepoQuery}
+                        onChange={(e) => setExistingRepoQuery(e.target.value)}
+                        placeholder="Rechercher projet, dépôt ou stack..."
+                        className="w-full ps-8 pe-8 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#06090F] text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                      />
+                      {existingRepoQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setExistingRepoQuery('')}
+                          aria-label="Effacer la recherche"
+                          className="absolute end-2 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {visibleRepos.length === 0 ? (
+                    <div className="p-8 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2">
+                      <FolderOpen className="w-7 h-7 text-slate-400 mx-auto" />
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {repos.length === 0
+                          ? 'Aucun dépôt créé dans vos projets pour le moment'
+                          : 'Aucun dépôt ne correspond à ce filtre'}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {repos.length === 0
+                          ? 'Créez un projet depuis l’onglet Projets ou basculez vers Nouveau / Depuis GitHub.'
+                          : 'Essayez un autre mot-clé ou réinitialisez le filtre.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[340px] overflow-y-auto pe-1">
+                      {visibleRepos.map((detail) => {
+                        const r = detail.repo;
+                        const isSelected = selectedExistingRepoId === r.id;
+                        const projLabel =
+                          projectNameById.get(r.projectId || 'proj-default') || 'Projet principal';
+                        const linkedDeps = deploymentsByRepo.get(r.id) || [];
+                        const firstDep = linkedDeps[0] || null;
+                        const logoId =
+                          r.templateId || (r.kind === 'frontend' ? 'react-vite' : 'nestjs-node');
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => applyExistingRepoSelection(detail)}
+                            className={`text-start p-3.5 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
+                              isSelected
+                                ? 'border-cyan-500 bg-cyan-50/70 dark:bg-cyan-950/25'
+                                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50/60 dark:bg-[#06090F]/70'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 shrink-0">
+                                  <StackLogoSvg id={logoId} className="w-5 h-5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                    {r.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1 max-w-full">
+                                    <FolderOpen className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">{projLabel}</span>
+                                  </div>
+                                </div>
+                              </div>
+                              {isSelected && (
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-cyan-600 text-white shrink-0"
+                                >
+                                  <Check className="w-2.5 h-2.5" />
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] tabular-nums">
+                              <span className="inline-flex items-center gap-1 font-mono text-slate-500 dark:text-slate-400">
+                                <GitBranch className="w-3 h-3 shrink-0" />
+                                {detail.currentBranch || r.branch || 'main'}
+                              </span>
+                              {firstDep ? (
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  <span>Déployé · :{firstDep.appPort}</span>
+                                </span>
+                              ) : (
+                                <span className="text-cyan-700 dark:text-cyan-400 font-medium">
+                                  Prêt à déployer
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {chosenDetail && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-[#06090F] border border-slate-200 dark:border-slate-800 px-4 py-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-200">
+                          <CheckCircle2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                          <span>
+                            Dépôt existant sélectionné :{' '}
+                            <strong className="text-slate-900 dark:text-slate-100">
+                              {chosenDetail.repo.name}
+                            </strong>{' '}
+                            — aucun doublon ne sera créé, l&apos;overlay Docker/CI-CD sera ajouté sans écraser votre code.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            Branche : {githubBranch}
+                          </span>
+                        </div>
+                      </div>
+
+                      {chosenDeps.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-amber-800 dark:text-amber-300">
+                          <div className="inline-flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Déjà déployé sur{' '}
+                              <strong className="font-mono">{chosenDeps[0].domain}</strong> (port{' '}
+                              <strong className="font-mono tabular-nums">:{chosenDeps[0].appPort}</strong>, slot{' '}
+                              {chosenDeps[0].activeSlot}). Choisissez un autre sous-domaine (ex. staging) ou ouvrez le déploiement existant.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedDepId(chosenDeps[0].id);
+                              setDepSearch(chosenDeps[0].name);
+                              const el = document.getElementById('deployed-platforms-hub');
+                              el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                            className="text-[11px] font-semibold text-cyan-700 dark:text-cyan-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Voir le déploiement
+                          </button>
+                        </div>
+                      )}
+
+                      {siblingRepos.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>Autres dépôts du même projet :</span>
+                          {siblingRepos.slice(0, 4).map((sib) => (
+                            <button
+                              key={sib.repo.id}
+                              type="button"
+                              onClick={() => applyExistingRepoSelection(sib)}
+                              className="inline-flex items-center gap-1 font-medium text-cyan-700 dark:text-cyan-400 hover:underline cursor-pointer"
+                            >
+                              <span>{sib.repo.name}</span>
+                              <span className="text-slate-400">({sib.repo.kind || 'backend'})</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })() : sourceMode === 'template' ? (
               <div className="space-y-3.5">
                 {/* Interactive Catalog Filters */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1845,6 +2160,8 @@ export function DeployStudioView({
                     <span>
                       {deploying
                         ? 'Scaffolding & déploiement...'
+                        : sourceMode === 'existing'
+                        ? 'Déployer ce projet existant'
                         : createGithubRepo && sourceMode === 'template'
                         ? 'Créer sur GitHub & Déployer'
                         : 'Déployer la plateforme en 1 clic'}
@@ -2059,7 +2376,10 @@ export function DeployStudioView({
           )}
 
           {/* Deployed Projects Management Hub */}
-          <section className="rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-6 space-y-4">
+          <section
+            id="deployed-platforms-hub"
+            className="scroll-mt-20 rounded-xl border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0C121D] p-4 sm:p-6 space-y-4"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">

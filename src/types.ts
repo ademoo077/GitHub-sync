@@ -747,7 +747,7 @@ export interface PlatformDeploymentRecord {
   repoId: string;
   name: string;
   domain: string;
-  sourceMode: 'template' | 'github';
+  sourceMode: 'template' | 'github' | 'existing';
   templateId: StackTemplateId | null;
   environment: VaultEnvironment;
   nodeId: string;

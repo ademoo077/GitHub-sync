@@ -16,7 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { OperatorRole, ProjectWithCounts, RepoStatusDetail } from '../types';
+import type {
+  OperatorRole,
+  PlatformDeploymentRecord,
+  ProjectWithCounts,
+  RepoStatusDetail,
+} from '../types';
 import { ProjectComponentsSection } from './ProjectComponentsSection';
 import { ProjectRepoCard } from './ProjectRepoCard';
 import { StackLogoSvg } from './StackLogoSvg';
@@ -24,6 +29,7 @@ import { StackLogoSvg } from './StackLogoSvg';
 interface ProjectsWorkspaceViewProps {
   projects: ProjectWithCounts[];
   repos: RepoStatusDetail[];
+  deployments?: PlatformDeploymentRecord[];
   selectedProjectId: string | null;
   userRole: OperatorRole;
   isAr: boolean;
@@ -31,6 +37,7 @@ interface ProjectsWorkspaceViewProps {
   onSelectProject: (projectId: string | null) => void;
   onOpenCreateRepo: (projectId: string) => void;
   onOpenRepo: (detail: RepoStatusDetail) => void;
+  onDeployRepo?: (detail: RepoStatusDetail) => void;
   onDeleteRepo: (detail: RepoStatusDetail) => void;
   onRefresh: () => Promise<void>;
   onNotify: (message: string, isError?: boolean) => void;
@@ -41,6 +48,7 @@ const DEFAULT_PROJECT_ID = 'proj-default';
 export function ProjectsWorkspaceView({
   projects,
   repos,
+  deployments = [],
   selectedProjectId,
   userRole,
   isAr,
@@ -48,6 +56,7 @@ export function ProjectsWorkspaceView({
   onSelectProject,
   onOpenCreateRepo,
   onOpenRepo,
+  onDeployRepo,
   onDeleteRepo,
   onRefresh,
   onNotify,
@@ -664,7 +673,9 @@ export function ProjectsWorkspaceView({
                         currentProjectId={activeProject.id}
                         userRole={userRole}
                         isAr={isAr}
+                        deployment={deployments.find((d) => d.repoId === detail.repo.id) || null}
                         onOpenRepo={onOpenRepo}
+                        onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
                         onDeleteRepo={onDeleteRepo}
                       />
@@ -713,7 +724,9 @@ export function ProjectsWorkspaceView({
                         currentProjectId={activeProject.id}
                         userRole={userRole}
                         isAr={isAr}
+                        deployment={deployments.find((d) => d.repoId === detail.repo.id) || null}
                         onOpenRepo={onOpenRepo}
+                        onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
                         onDeleteRepo={onDeleteRepo}
                       />

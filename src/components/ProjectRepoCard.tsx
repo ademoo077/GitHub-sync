@@ -10,10 +10,17 @@ import {
   Globe,
   HardDrive,
   Monitor,
+  Rocket,
   Server,
   Trash2,
 } from 'lucide-react';
-import type { OperatorRole, ProjectWithCounts, RepoKind, RepoStatusDetail } from '../types';
+import type {
+  OperatorRole,
+  PlatformDeploymentRecord,
+  ProjectWithCounts,
+  RepoKind,
+  RepoStatusDetail,
+} from '../types';
 import { StackLogoSvg } from './StackLogoSvg';
 
 interface ProjectRepoCardProps {
@@ -23,7 +30,9 @@ interface ProjectRepoCardProps {
   currentProjectId: string;
   userRole: OperatorRole;
   isAr: boolean;
+  deployment?: PlatformDeploymentRecord | null;
   onOpenRepo: (detail: RepoStatusDetail) => void;
+  onDeployRepo?: (detail: RepoStatusDetail) => void;
   onMoveRepo: (repoId: string, targetProjectId: string) => Promise<void>;
   onDeleteRepo: (detail: RepoStatusDetail) => void;
 }
@@ -57,7 +66,9 @@ export function ProjectRepoCard({
   currentProjectId,
   userRole,
   isAr,
+  deployment,
   onOpenRepo,
+  onDeployRepo,
   onMoveRepo,
   onDeleteRepo,
 }: ProjectRepoCardProps) {
@@ -170,6 +181,18 @@ export function ProjectRepoCard({
               )}
               <span>{repo.isSandbox ? (isAr ? 'محلي' : 'Local') : 'GitHub'}</span>
             </span>
+            {deployment && (
+              <>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span
+                  className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold font-mono tabular-nums"
+                  title={`${deployment.domain} (slot ${deployment.activeSlot})`}
+                >
+                  <Rocket className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{isAr ? `منشور :${deployment.appPort}` : `Déployé · :${deployment.appPort}`}</span>
+                </span>
+              </>
+            )}
             {pendingCount > 0 && (
               <>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -203,6 +226,24 @@ export function ProjectRepoCard({
             <span>{isAr ? 'فتح' : 'Ouvrir'}</span>
             <ArrowUpRight className="w-3.5 h-3.5 rtl:-scale-x-100" aria-hidden="true" />
           </button>
+          {onDeployRepo && (
+            <button
+              type="button"
+              onClick={() => onDeployRepo(detail)}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg border border-cyan-500/40 bg-cyan-50/70 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-950/50 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+            >
+              <Rocket className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {deployment
+                  ? isAr
+                    ? 'إدارة النشر'
+                    : 'Déploiement'
+                  : isAr
+                  ? 'نشر'
+                  : 'Déployer'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyClone}
