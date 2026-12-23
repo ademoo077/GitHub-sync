@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { ManagedRepo } from './gitService.ts';
-import { buildExternalHttpUrl, getLanServerHost } from './networkConfig.ts';
+import { buildExternalHttpUrl, getLanServerHost, getReservedHostPorts } from './networkConfig.ts';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { getTemplateById } from './templates/stackTemplates.ts';
 
@@ -60,16 +60,16 @@ function slugify(raw: string): string {
   );
 }
 
-function pickDistinctPort(preferred: number, used: Set<number>): number {
-  const start = Math.min(64000, Math.max(1024, Math.trunc(preferred) || 3000));
+function pickDistinctPort(preferred: number, used: Set<number>, reserved: Set<number>): number {
+  const start = Math.min(64000, Math.max(1024, Math.trunc(preferred) || 8200));
   for (let p = start; p <= 64500; p += 1) {
-    if (!used.has(p)) {
+    if (!used.has(p) && !reserved.has(p)) {
       used.add(p);
       return p;
     }
   }
   for (let p = 10000; p <= 64500; p += 1) {
-    if (!used.has(p)) {
+    if (!used.has(p) && !reserved.has(p)) {
       used.add(p);
       return p;
     }
@@ -139,28 +139,48 @@ export async function ensureRepoEnvironmentInstances(
   const tpl = getTemplateById(repo.templateId);
   const serverHost = getLanServerHost();
 
+  const reserved = getReservedHostPorts();
+
   const entry = await withFileLock(filePath, async () => {
     const raw = await safeReadJson<StoredRepoEnvEntry[]>(filePath, []);
     const items = Array.isArray(raw) ? raw : [];
-    const existing = items.find((i) => i.repoId === repo.id);
-    if (existing) {
+    const existingIndex = items.findIndex((i) => i.repoId === repo.id);
+    const existing = existingIndex >= 0 ? items[existingIndex] : undefined;
+
+    if (
+      existing &&
+      !reserved.has(existing.productionPort) &&
+      !reserved.has(existing.stagingPort) &&
+      existing.productionPort !== existing.stagingPort
+    ) {
       return existing;
     }
 
     const used = new Set<number>();
-    for (const item of items) {
-      used.add(item.productionPort);
-      used.add(item.stagingPort);
+    for (let idx = 0; idx < items.length; idx += 1) {
+      if (idx === existingIndex) continue;
+      used.add(items[idx].productionPort);
+      used.add(items[idx].stagingPort);
     }
     for (const d of deployments) {
       if (Number.isInteger(d.appPort)) used.add(d.appPort);
     }
 
-    const productionPort = pickDistinctPort(tpl.defaultPort, used);
-    const stagingPreferred = tpl.defaultPort + 100 <= 64500 ? tpl.defaultPort + 100 : tpl.defaultPort + 1;
-    const stagingPort = pickDistinctPort(stagingPreferred, used);
+    // Garder internalPort = tpl.defaultPort (ex: 8000 dans le conteneur Laravel),
+    // mais exposer sur un port hôte libre hors ports réservés (Coolify: 8000/6001/6002, Git-Sync: 3000).
+    const prodPreferred = Math.max(8200, tpl.defaultPort);
+    const productionPort =
+      existing && !reserved.has(existing.productionPort) && !used.has(existing.productionPort)
+        ? (used.add(existing.productionPort), existing.productionPort)
+        : pickDistinctPort(prodPreferred, used, reserved);
 
-    const created: StoredRepoEnvEntry = {
+    const stagingPreferred = productionPort + 100 <= 64500 ? productionPort + 100 : productionPort + 1;
+    const stagingPort =
+      existing && !reserved.has(existing.stagingPort) && !used.has(existing.stagingPort)
+        ? (used.add(existing.stagingPort), existing.stagingPort)
+        : pickDistinctPort(stagingPreferred, used, reserved);
+
+    const updated: StoredRepoEnvEntry = {
       repoId: repo.id,
       stagingPort,
       productionPort,
@@ -168,8 +188,13 @@ export async function ensureRepoEnvironmentInstances(
       healthPath: tpl.healthPath || '/health',
       updatedAt: new Date().toISOString(),
     };
-    await atomicWriteJson(filePath, [...items, created], { keepBackup: true });
-    return created;
+
+    const nextItems =
+      existingIndex >= 0
+        ? items.map((item, idx) => (idx === existingIndex ? updated : item))
+        : [...items, updated];
+    await atomicWriteJson(filePath, nextItems, { keepBackup: true });
+    return updated;
   });
 
   const prodDep =

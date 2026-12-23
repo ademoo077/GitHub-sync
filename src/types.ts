@@ -272,6 +272,7 @@ export type AppEnvironment = 'staging' | 'production';
 export interface LanNetworkInfo {
   serverHost: string;
   subnet: string;
+  reservedPorts?: number[];
 }
 
 export interface RepoEnvironmentInstance {

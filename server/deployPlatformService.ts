@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { getReservedHostPorts } from './networkConfig.ts';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { promisify } from 'node:util';
 import {
@@ -174,9 +175,11 @@ export function allocateAvailableAppPort(
   deployments: PlatformDeploymentRecord[]
 ): number {
   const used = getUsedPortsOnNode(nodeId, deployments);
-  const start = Math.min(64000, Math.max(1024, Math.trunc(preferredPort) || 3000));
+  const reserved = getReservedHostPorts();
+  const basePreferred = Math.trunc(preferredPort) || 8200;
+  const start = Math.min(64000, Math.max(1024, reserved.has(basePreferred) ? 8200 : basePreferred));
   for (let p = start; p <= 64500; p += 1) {
-    if (!used.has(p) && !used.has(p + 100)) {
+    if (!used.has(p) && !used.has(p + 100) && !reserved.has(p) && !reserved.has(p + 100)) {
       return p;
     }
   }

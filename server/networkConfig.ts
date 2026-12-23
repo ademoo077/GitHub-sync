@@ -1,6 +1,11 @@
 export const DEFAULT_LAN_SERVER_HOST = '192.168.117.144';
 export const DEFAULT_LAN_SUBNET = '192.168.117.0/24';
 
+// Ports déjà occupés sur le serveur hôte LAN (Coolify: 8000/6001/6002, plateforme Git-Sync: 3000, système/proxy)
+export const DEFAULT_RESERVED_HOST_PORTS: ReadonlyArray<number> = [
+  22, 80, 443, 3000, 6001, 6002, 8000, 8080, 8443, 9000,
+];
+
 const SAFE_HOST_REGEX = /^[a-zA-Z0-9.-]+$/;
 const SAFE_SUBNET_REGEX = /^[0-9.\/]+$/;
 
@@ -28,10 +33,33 @@ export function getLanSubnet(): string {
   return sanitizeSubnet(process.env.LAN_SUBNET);
 }
 
-export function getLanNetworkInfo(): { serverHost: string; subnet: string } {
+export function getReservedHostPorts(): Set<number> {
+  const reserved = new Set<number>(DEFAULT_RESERVED_HOST_PORTS);
+  const raw = (process.env.RESERVED_HOST_PORTS || '').trim();
+  if (raw) {
+    for (const token of raw.split(',')) {
+      const n = Number(token.trim());
+      if (Number.isInteger(n) && n >= 1 && n <= 65535) {
+        reserved.add(n);
+      }
+    }
+  }
+  return reserved;
+}
+
+export function isReservedHostPort(port: number): boolean {
+  return getReservedHostPorts().has(Math.trunc(port));
+}
+
+export function getLanNetworkInfo(): {
+  serverHost: string;
+  subnet: string;
+  reservedPorts: number[];
+} {
   return {
     serverHost: getLanServerHost(),
     subnet: getLanSubnet(),
+    reservedPorts: Array.from(getReservedHostPorts()).sort((a, b) => a - b),
   };
 }
 

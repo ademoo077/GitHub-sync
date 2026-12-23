@@ -59,17 +59,17 @@ const TEMPLATE_LABELS: Record<string, string> = {
 };
 
 const TEMPLATE_DEFAULT_PORTS: Record<string, number> = {
-  'laravel-php': 8000,
-  'nestjs-node': 3000,
-  'python-fastapi': 8000,
-  'java-springboot': 8080,
-  'go-microservice': 8080,
-  'nextjs-node': 3000,
-  'react-vite': 8080,
-  'vue-vite': 8080,
-  'angular-spa': 8080,
-  'react-native': 8080,
-  'wordpress-hardened': 8080,
+  'laravel-php': 8200,
+  'nestjs-node': 8201,
+  'python-fastapi': 8202,
+  'java-springboot': 8203,
+  'go-microservice': 8204,
+  'nextjs-node': 8205,
+  'react-vite': 8210,
+  'vue-vite': 8211,
+  'angular-spa': 8212,
+  'react-native': 8213,
+  'wordpress-hardened': 8220,
   'postgres-redis': 5432,
 };
 
@@ -102,10 +102,14 @@ export function ProjectRepoCard({
   const isProd = activeEnv === 'production';
   const envInstance = detail.environments?.[activeEnv];
 
+  const isDeployed = Boolean(
+    (deployment && deployment.environment === activeEnv) || envInstance?.deployed
+  );
+
   const fallbackPort =
     deployment && deployment.environment === activeEnv
       ? deployment.appPort
-      : (TEMPLATE_DEFAULT_PORTS[repo.templateId || ''] || (kind === 'frontend' ? 8080 : 3000)) +
+      : (TEMPLATE_DEFAULT_PORTS[repo.templateId || ''] || (kind === 'frontend' ? 8210 : 8200)) +
         (isProd ? 0 : 100);
   const effectiveHost = envInstance?.host || lanServerHost;
   const effectivePort =
@@ -303,24 +307,59 @@ export function ProjectRepoCard({
               aria-hidden="true"
             />
             <div className="min-w-0">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? `الرابط الخارجي (${isProd ? 'إنتاج' : 'تجريب'})`
-                  : `URL exposée (${isProd ? 'Production' : 'Staging'})`}
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span>
+                  {isAr
+                    ? `الرابط الخارجي (${isProd ? 'إنتاج' : 'تجريب'})`
+                    : `URL LAN (${isProd ? 'Production' : 'Staging'})`}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded border normal-case tracking-normal font-medium ${
+                    isDeployed
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {isDeployed
+                    ? isAr
+                      ? 'منشور'
+                      : 'Déployé'
+                    : isAr
+                      ? 'منفذ محجوز · غير منشور'
+                      : 'Port réservé · non déployé'}
+                </span>
               </div>
-              <a
-                href={exposedUrl}
-                target="_blank"
-                rel="noreferrer"
-                dir="ltr"
-                className={`block text-xs font-mono font-semibold truncate hover:underline ${
-                  isProd
-                    ? 'text-red-700 dark:text-red-300'
-                    : 'text-emerald-700 dark:text-emerald-300'
-                }`}
-              >
-                {exposedUrl}
-              </a>
+              {isDeployed ? (
+                <a
+                  href={exposedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  dir="ltr"
+                  className={`block text-xs font-mono font-semibold truncate hover:underline ${
+                    isProd
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {exposedUrl}
+                </a>
+              ) : (
+                <span
+                  dir="ltr"
+                  title={
+                    isAr
+                      ? 'سيصبح هذا الرابط نشطًا بعد نشر التطبيق على الخادم (لتجنّب تعارض المنفذ 8000 مع Coolify)'
+                      : "Cette adresse deviendra active après le déploiement sur le serveur (hors port 8000 réservé à Coolify)."
+                  }
+                  className={`block text-xs font-mono font-semibold truncate ${
+                    isProd
+                      ? 'text-red-700/80 dark:text-red-300/80'
+                      : 'text-emerald-700/80 dark:text-emerald-300/80'
+                  }`}
+                >
+                  {exposedUrl}
+                </span>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -337,16 +376,18 @@ export function ProjectRepoCard({
                 <Copy className="w-3.5 h-3.5" />
               )}
             </button>
-            <a
-              href={exposedUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={isAr ? 'فتح في تبويب جديد' : 'Ouvrir dans un onglet'}
-              aria-label={isAr ? 'فتح الرابط' : "Ouvrir l'URL exposée"}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white/80 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            {isDeployed && (
+              <a
+                href={exposedUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={isAr ? 'فتح في تبويب جديد' : 'Ouvrir dans un onglet'}
+                aria-label={isAr ? 'فتح الرابط' : "Ouvrir l'URL exposée"}
+                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white/80 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
           </div>
         </div>
 
