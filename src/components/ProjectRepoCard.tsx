@@ -135,6 +135,8 @@ export function ProjectRepoCard({
     6002: 'Coolify Terminal',
     8000: 'Coolify',
     8080: 'Proxy / Système',
+    8085: 'Plateforme SecOps (HTTP)',
+    8095: 'Plateforme SecOps (HTTP)',
     8443: 'HTTPS alternatif',
     9000: 'Service système',
   };

@@ -7,7 +7,7 @@ COPY . .
 RUN npm run build
 
 FROM node:26-alpine AS runner
-RUN apk add --no-cache git openssh-client docker-cli bash curl
+RUN apk add --no-cache git openssh-client docker-cli docker-cli-compose bash curl
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000

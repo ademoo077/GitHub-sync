@@ -42,6 +42,7 @@ import {
 import { addProxyRoute, removeProxyRoute, updateProxyRouteUpstream } from './infraNetworkService.ts';
 import {
   execRemoteSshCommand,
+  isRemotePortOccupied,
   listServerNodes,
   runRemoteSshCheck,
   shellQuote,
@@ -208,7 +209,8 @@ export async function allocateAvailableAppPortAsync(
   nodeId: string,
   preferredPort: number,
   deployments: PlatformDeploymentRecord[],
-  excludeDeploymentId?: string
+  excludeDeploymentId?: string,
+  remoteSshNode?: ServerNode | null
 ): Promise<number> {
   const filtered = excludeDeploymentId
     ? deployments.filter((d) => d.id !== excludeDeploymentId)
@@ -217,15 +219,19 @@ export async function allocateAvailableAppPortAsync(
   const reserved = getReservedHostPorts();
   const basePreferred = Math.trunc(preferredPort) || 8200;
   const start = Math.min(64000, Math.max(1024, reserved.has(basePreferred) ? 8200 : basePreferred));
+  const checkBusy = async (port: number): Promise<boolean> => {
+    if (remoteSshNode && remoteSshNode.authMethod === 'ed25519-key') {
+      return isRemotePortOccupied(remoteSshNode.id, port);
+    }
+    return isHostPortOccupied(port);
+  };
   for (let p = start; p <= 64500; p += 1) {
     if (used.has(p) || used.has(p + 100) || reserved.has(p) || reserved.has(p + 100)) {
       continue;
     }
-    // Vérifie aussi que le port n'est pas réellement déjà écouté sur l'OS hôte (ex: Coolify sur :8000)
-    const busyPrimary = await isHostPortOccupied(p);
-    if (busyPrimary) continue;
-    const busyGreen = await isHostPortOccupied(p + 100);
-    if (busyGreen) continue;
+    // Vérifie aussi que le port n'est pas réellement déjà écouté sur la cible (local ou SSH distant)
+    if (await checkBusy(p)) continue;
+    if (await checkBusy(p + 100)) continue;
     return p;
   }
   throw new Error('Aucun port libre disponible sur ce nœud serveur.');
@@ -892,8 +898,11 @@ export async function deployPlatform(input: {
   const hardenRuntime = input.hardenRuntime !== false;
 
   const nodes = await listServerNodes();
+  const preferredRemoteNode =
+    nodes.find((n) => n.authMethod === 'ed25519-key' && n.status === 'online') ||
+    nodes.find((n) => n.authMethod === 'ed25519-key');
   const targetNode =
-    nodes.find((n) => n.id === input.nodeId) || nodes[0];
+    nodes.find((n) => n.id === input.nodeId) || preferredRemoteNode || nodes[0];
   if (!targetNode) {
     throw new Error('Aucun nœud serveur cible disponible.');
   }
@@ -932,9 +941,13 @@ export async function deployPlatform(input: {
         `Le port ${manualPort} (ou son slot Green ${manualPort + 100}) est déjà occupé sur ${targetNode.name}. Laissez "Auto" ou choisissez un autre port.`
       );
     }
-    if (await isHostPortOccupied(manualPort)) {
+    const busyOnTarget =
+      targetNode.authMethod === 'ed25519-key'
+        ? await isRemotePortOccupied(targetNode.id, manualPort)
+        : await isHostPortOccupied(manualPort);
+    if (busyOnTarget) {
       throw new Error(
-        `Le port ${manualPort} est déjà occupé sur le serveur par un autre service (ex: Coolify). Laissez "Auto" ou choisissez un port libre (ex: 8200).`
+        `Le port ${manualPort} est déjà occupé sur ${targetNode.host} par un autre service (ex: Coolify). Laissez "Auto" ou choisissez un port libre (ex: 8200).`
       );
     }
   }
@@ -945,6 +958,8 @@ export async function deployPlatform(input: {
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 28) || 'app-service';
+  const envShort = environment === 'production' ? 'prod' : 'stg';
+  const deploySlug = `${slug.slice(0, 23)}-${envShort}`;
 
   const shouldCreateGithub = input.sourceMode === 'template' && Boolean(input.createGithubRepo);
 
@@ -1038,12 +1053,18 @@ export async function deployPlatform(input: {
   );
 
   // Allocate collision-free host port (Blue slot = allocatedHostPort, Green slot = allocatedHostPort + 100)
-  // Vérifie également les ports réservés (Coolify: 8000, Plateforme: 4443/3000) + écoute OS en temps réel.
+  // Vérifie également les ports réservés (Coolify: 8000, Plateforme: 4443/3000/8085/8095) + écoute réelle.
   const latestDeps = await readDeployments();
   const allocatedHostPort =
     input.appPort !== undefined && input.appPort !== null && String(input.appPort) !== ''
       ? Number(input.appPort)
-      : await allocateAvailableAppPortAsync(targetNode.id, containerPort, latestDeps);
+      : await allocateAvailableAppPortAsync(
+          targetNode.id,
+          containerPort,
+          latestDeps,
+          undefined,
+          targetNode
+        );
 
   const generatedFilesSet = new Set<string>();
   const hasDockerfile =
@@ -1054,7 +1075,7 @@ export async function deployPlatform(input: {
       .catch(() => false));
 
   const composeYaml = buildComposeFile({
-    slug,
+    slug: deploySlug,
     template,
     domain,
     proxyEngine,
@@ -1451,10 +1472,12 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
 
   const nodeNote = await runRemoteSshCheck(targetNode.id).catch(() => targetNode.name);
   const now = new Date().toISOString();
+  const envShort = environment === 'production' ? 'prod' : 'stg';
+  const deploySlug = `${slug.slice(0, 23)}-${envShort}`;
 
   if (targetNode.authMethod === 'ed25519-key') {
     executionMode = 'remote-ssh';
-    remoteAppDir = `/opt/secops-apps/${slug}`;
+    remoteAppDir = `/opt/secops-apps/${deploySlug}`;
     try {
       const synced = await syncWorkspaceOverSsh({
         nodeId: targetNode.id,
@@ -1464,7 +1487,7 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
       });
       const upRes = await execRemoteSshCommand(
         targetNode.id,
-        `cd ${shellQuote(remoteAppDir)} && docker compose -p ${shellQuote(slug)} up -d --build`,
+        `cd ${shellQuote(remoteAppDir)} && docker compose -p ${shellQuote(deploySlug)} up -d --build`,
         150000
       );
       if (upRes.exitCode !== 0) {
@@ -1485,7 +1508,7 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
         const proxyRes = await applyProxySwitchAndReload({
           node: targetNode,
           repoDir,
-          slug,
+          slug: deploySlug,
           domain,
           activeSlot: 'blue',
           appPort: allocatedHostPort,
@@ -1505,7 +1528,7 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
         executionStep = {
           label: 'Déploiement SSH Ed25519 & Compose',
           status: 'ok',
-          detail: `SFTP (${synced.bytesSent} o → ${remoteAppDir}) + docker compose up -d exécuté sur ${targetNode.name} (port :${allocatedHostPort}).`,
+          detail: `SFTP (${synced.bytesSent} o → ${remoteAppDir}) + docker compose up -d exécuté sur ${targetNode.name} — URL LAN : http://${targetNode.host}:${allocatedHostPort}`,
           timestamp: now,
         };
         proxyStep = {
@@ -2464,6 +2487,10 @@ export async function reallocateDeploymentPort(
   const dep = list[idx];
   const previousPort = dep.appPort;
 
+  const nodesForCheck = await listServerNodes().catch(() => []);
+  const remoteTargetNodeEarly =
+    nodesForCheck.find((n) => n.id === dep.nodeId && n.authMethod === 'ed25519-key') || null;
+
   let newPort: number;
   if (requestedPort !== undefined && requestedPort !== null && Number.isFinite(requestedPort)) {
     const candidate = Math.trunc(requestedPort);
@@ -2474,16 +2501,25 @@ export async function reallocateDeploymentPort(
     if (reservedLabel) {
       throw new Error(`Le port ${candidate} est déjà réservé (${reservedLabel}).`);
     }
-    if (await isHostPortOccupied(candidate)) {
+    const isBusy = remoteTargetNodeEarly
+      ? await isRemotePortOccupied(remoteTargetNodeEarly.id, candidate)
+      : await isHostPortOccupied(candidate);
+    if (isBusy) {
       throw new Error(`Le port ${candidate} est déjà occupé sur le serveur.`);
     }
     newPort = candidate;
   } else {
     const preferred = dep.environment === 'staging' ? 8300 : 8200;
-    newPort = await allocateAvailableAppPortAsync(dep.nodeId, preferred, list, dep.id);
+    newPort = await allocateAvailableAppPortAsync(
+      dep.nodeId,
+      preferred,
+      list,
+      dep.id,
+      remoteTargetNodeEarly
+    );
   }
 
-  const lanHost = getLanServerHost();
+  const lanHost = remoteTargetNodeEarly?.host || getLanServerHost();
   const bindHost = getAppBindHost();
   const externalUrl = `http://${lanHost}:${newPort}`;
   const slug =
@@ -2492,6 +2528,10 @@ export async function reallocateDeploymentPort(
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 28) || 'app-service';
+  const envShort = dep.environment === 'production' ? 'prod' : 'stg';
+  const effectiveSlug = dep.remoteAppDir
+    ? path.basename(dep.remoteAppDir)
+    : `${slug.slice(0, 23)}-${envShort}`;
   const template = getTemplateById(dep.templateId);
   const containerPort = dep.containerPort || template.defaultPort;
   const repoDir = dep.absoluteWorkspacePath || path.resolve(getWorkspacesRoot(), dep.repoId);
@@ -2502,7 +2542,7 @@ export async function reallocateDeploymentPort(
     .then(() => true)
     .catch(() => false);
   const composeYaml = buildComposeFile({
-    slug,
+    slug: effectiveSlug,
     template,
     domain: dep.domain,
     proxyEngine: dep.proxyEngine,
@@ -2519,7 +2559,7 @@ export async function reallocateDeploymentPort(
 
   if (template.id !== 'postgres-redis') {
     const greenYaml = buildGreenOverrideCompose({
-      slug,
+      slug: effectiveSlug,
       runtimeImage: template.runtimeImage,
       port: newPort,
       containerPort,
@@ -2561,7 +2601,48 @@ export async function reallocateDeploymentPort(
 
   let restarted = false;
   let healthStatus: PlatformDeploymentRecord['healthStatus'] = dep.healthStatus;
-  if (dep.executionMode === 'local-docker' && (await commandExists('docker'))) {
+  const nodesForRestart = await listServerNodes().catch(() => []);
+  const remoteTargetNode = nodesForRestart.find(
+    (n) => n.id === dep.nodeId && n.authMethod === 'ed25519-key'
+  );
+
+  if (remoteTargetNode) {
+    const envShort = dep.environment === 'production' ? 'prod' : 'stg';
+    const remoteProject = dep.remoteAppDir
+      ? path.basename(dep.remoteAppDir)
+      : `${slug.slice(0, 23)}-${envShort}`;
+    const remoteDir = dep.remoteAppDir || `/opt/secops-apps/${remoteProject}`;
+    try {
+      const envContent = await fs
+        .readFile(path.join(repoDir, '.env'), 'utf-8')
+        .catch(() => '');
+      await syncWorkspaceOverSsh({
+        nodeId: remoteTargetNode.id,
+        localDir: repoDir,
+        remoteDir,
+        envContent,
+      });
+      const upRes = await execRemoteSshCommand(
+        remoteTargetNode.id,
+        `cd ${shellQuote(remoteDir)} && docker compose -p ${shellQuote(remoteProject)} up -d --force-recreate`,
+        150000
+      );
+      if (upRes.exitCode === 0) {
+        restarted = true;
+        const probe = await probeLocalOrRemoteSlotHealth({
+          node: remoteTargetNode,
+          port: newPort,
+          healthPath: dep.healthPath,
+          retries: 3,
+        });
+        healthStatus = probe.ok ? 'healthy' : 'degraded';
+      } else {
+        healthStatus = 'degraded';
+      }
+    } catch {
+      healthStatus = 'degraded';
+    }
+  } else if (dep.executionMode === 'local-docker' && (await commandExists('docker'))) {
     try {
       await execFileAsync('docker', ['compose', '-p', slug, 'up', '-d', '--force-recreate'], {
         cwd: repoDir,

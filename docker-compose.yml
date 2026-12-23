@@ -34,6 +34,10 @@ services:
       - TLS_KEY_PATH=/app/certs/server.key
       - TLS_CERT_PATH=/app/certs/server.crt
       - TLS_CA_PATH=/app/certs/ca.crt
+      - LAN_SERVER_HOST=${LAN_SERVER_HOST:-192.168.117.144}
+      - LAN_SUBNET=${LAN_SUBNET:-192.168.117.0/24}
+      - APP_BIND_HOST=${APP_BIND_HOST:-0.0.0.0}
+      - RESERVED_HOST_PORTS=${RESERVED_HOST_PORTS:-}
     volumes:
       - ./data-workspaces:/app/.git-sync-workspaces
       - /var/run/docker.sock:/var/run/docker.sock:ro

@@ -535,6 +535,27 @@ export async function execRemoteSshCommand(
   return withSshSession(nodeId, ({ conn }) => execOnClient(conn, command, timeoutMs));
 }
 
+/**
+ * Vérifie via SSH si un port TCP est déjà écouté sur le nœud distant (ex: Coolify sur :8000,
+ * console sur :4443/:8085/:8095). Retourne false en cas d'erreur de sonde afin de ne pas bloquer
+ * un déploiement sur une image minimale sans ss/netstat.
+ */
+export async function isRemotePortOccupied(nodeId: string, port: number): Promise<boolean> {
+  const safePort = Math.trunc(port);
+  if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) return true;
+  const cmd = [
+    `if command -v ss >/dev/null 2>&1; then ss -ltnH "sport = :${safePort}" | grep -q .;`,
+    `elif command -v netstat >/dev/null 2>&1; then netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE '[:.]${safePort}$';`,
+    `else false; fi`,
+  ].join(' ');
+  try {
+    const res = await execRemoteSshCommand(nodeId, cmd, 8000);
+    return res.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 function openSftp(conn: SshClient): Promise<SFTPWrapper> {
   return new Promise((resolve, reject) => {
     conn.sftp((err, sftp) => {

@@ -3,9 +3,9 @@ import net from 'node:net';
 export const DEFAULT_LAN_SERVER_HOST = '192.168.117.144';
 export const DEFAULT_LAN_SUBNET = '192.168.117.0/24';
 
-// Ports déjà occupés sur le serveur hôte LAN (Coolify: 8000/6001/6002, plateforme Git-Sync: 3000/4443, système/proxy)
+// Ports déjà occupés sur le serveur hôte LAN (Coolify: 8000/6001/6002, plateforme Git-Sync: 3000/4443/8085/8095, système/proxy)
 export const DEFAULT_RESERVED_HOST_PORTS: ReadonlyArray<number> = [
-  22, 80, 443, 3000, 4443, 6001, 6002, 8000, 8080, 8443, 9000,
+  22, 80, 443, 3000, 4443, 6001, 6002, 8000, 8080, 8085, 8095, 8443, 9000,
 ];
 
 const RESERVED_PORT_LABELS: Record<number, string> = {
@@ -18,6 +18,8 @@ const RESERVED_PORT_LABELS: Record<number, string> = {
   6002: 'Coolify Terminal',
   8000: 'Coolify',
   8080: 'Proxy / Service système',
+  8085: 'Plateforme SecOps & Git Sync (HTTP)',
+  8095: 'Plateforme SecOps & Git Sync (HTTP)',
   8443: 'HTTPS alternatif',
   9000: 'Service système / Admin',
 };
