@@ -9,6 +9,7 @@ import {
   ProjectValidationError,
   updateProject,
 } from '../projectService.ts';
+import { getLanNetworkInfo } from '../networkConfig.ts';
 import { type AuthRequest, sendSafeError } from './middleware.ts';
 
 function handleProjectError(res: express.Response, err: unknown, fallback: string) {
@@ -29,7 +30,7 @@ export function createProjectRouter(): express.Router {
   router.get('/api/projects', async (_req, res) => {
     try {
       const projects = await listProjects();
-      res.json({ projects });
+      res.json({ projects, lanNetwork: getLanNetworkInfo() });
     } catch (err) {
       handleProjectError(res, err, 'Erreur chargement projets');
     }
@@ -38,7 +39,7 @@ export function createProjectRouter(): express.Router {
   router.get('/api/projects/:id', async (req, res) => {
     try {
       const detail = await getProjectDetail(req.params.id);
-      res.json(detail);
+      res.json({ ...detail, lanNetwork: getLanNetworkInfo() });
     } catch (err) {
       handleProjectError(res, err, 'Projet introuvable');
     }

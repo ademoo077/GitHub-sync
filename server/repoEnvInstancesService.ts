@@ -1,0 +1,211 @@
+import path from 'node:path';
+import type { ManagedRepo } from './gitService.ts';
+import { buildExternalHttpUrl, getLanServerHost } from './networkConfig.ts';
+import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
+import { getTemplateById } from './templates/stackTemplates.ts';
+
+export type AppEnvironment = 'staging' | 'production';
+
+export interface RepoEnvironmentInstance {
+  environment: AppEnvironment;
+  branch: string;
+  containerName: string;
+  composeProject: string;
+  networkName: string;
+  host: string;
+  port: number;
+  internalPort: number;
+  externalUrl: string;
+  healthPath: string;
+  healthUrl: string;
+  envSecretNamespace: AppEnvironment;
+  linkedDeploymentId?: string | null;
+  activeSlot?: 'blue' | 'green' | null;
+  deployed?: boolean;
+}
+
+export interface RepoEnvironmentsMap {
+  staging: RepoEnvironmentInstance;
+  production: RepoEnvironmentInstance;
+}
+
+interface StoredRepoEnvEntry {
+  repoId: string;
+  stagingPort: number;
+  productionPort: number;
+  internalPort: number;
+  healthPath: string;
+  updatedAt: string;
+}
+
+function getWorkspacesRoot(): string {
+  return process.env.SECOPS_WORKSPACES_ROOT
+    ? path.resolve(process.env.SECOPS_WORKSPACES_ROOT)
+    : path.resolve(process.cwd(), '.git-sync-workspaces');
+}
+
+function getRepoEnvsFilePath(): string {
+  return path.join(getWorkspacesRoot(), '_infra', 'repo-environments.json');
+}
+
+function slugify(raw: string): string {
+  return (
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'app'
+  );
+}
+
+function pickDistinctPort(preferred: number, used: Set<number>): number {
+  const start = Math.min(64000, Math.max(1024, Math.trunc(preferred) || 3000));
+  for (let p = start; p <= 64500; p += 1) {
+    if (!used.has(p)) {
+      used.add(p);
+      return p;
+    }
+  }
+  for (let p = 10000; p <= 64500; p += 1) {
+    if (!used.has(p)) {
+      used.add(p);
+      return p;
+    }
+  }
+  return start;
+}
+
+interface DeploymentPortHint {
+  id: string;
+  repoId: string;
+  environment: 'staging' | 'production';
+  appPort: number;
+  containerPort?: number;
+  healthPath?: string;
+  activeSlot?: 'blue' | 'green';
+}
+
+function buildInstance(opts: {
+  repo: Pick<ManagedRepo, 'id' | 'name' | 'branchSetup' | 'projectId'>;
+  environment: AppEnvironment;
+  port: number;
+  internalPort: number;
+  healthPath: string;
+  serverHost: string;
+  deploymentHint?: DeploymentPortHint | null;
+}): RepoEnvironmentInstance {
+  const slug = slugify(opts.repo.name);
+  const envShort = opts.environment === 'production' ? 'prod' : 'stg';
+  const branch =
+    opts.environment === 'production'
+      ? opts.repo.branchSetup?.prodBranch || 'main'
+      : opts.repo.branchSetup?.stagingBranch || 'develop';
+  const projectKey = (opts.repo.projectId || 'default').replace(/[^a-z0-9]+/gi, '_').toLowerCase().slice(0, 20);
+  const containerName = `${slug}-${envShort}`;
+  const composeProject = `${slug}-${opts.environment}`;
+  const networkName = `proj_${projectKey}_${opts.environment}_internal`;
+  const effectivePort = opts.deploymentHint?.appPort || opts.port;
+  const effectiveInternalPort = opts.deploymentHint?.containerPort || opts.internalPort;
+  const effectiveHealthPath = opts.deploymentHint?.healthPath || opts.healthPath || '/health';
+  const externalUrl = buildExternalHttpUrl(opts.serverHost, effectivePort);
+  const healthUrl = buildExternalHttpUrl(opts.serverHost, effectivePort, effectiveHealthPath);
+
+  return {
+    environment: opts.environment,
+    branch,
+    containerName,
+    composeProject,
+    networkName,
+    host: opts.serverHost,
+    port: effectivePort,
+    internalPort: effectiveInternalPort,
+    externalUrl,
+    healthPath: effectiveHealthPath,
+    healthUrl,
+    envSecretNamespace: opts.environment,
+    linkedDeploymentId: opts.deploymentHint?.id || null,
+    activeSlot: opts.deploymentHint?.activeSlot || null,
+    deployed: Boolean(opts.deploymentHint),
+  };
+}
+
+export async function ensureRepoEnvironmentInstances(
+  repo: Pick<ManagedRepo, 'id' | 'name' | 'templateId' | 'branchSetup' | 'projectId'>,
+  deployments: DeploymentPortHint[] = []
+): Promise<RepoEnvironmentsMap> {
+  const filePath = getRepoEnvsFilePath();
+  const tpl = getTemplateById(repo.templateId);
+  const serverHost = getLanServerHost();
+
+  const entry = await withFileLock(filePath, async () => {
+    const raw = await safeReadJson<StoredRepoEnvEntry[]>(filePath, []);
+    const items = Array.isArray(raw) ? raw : [];
+    const existing = items.find((i) => i.repoId === repo.id);
+    if (existing) {
+      return existing;
+    }
+
+    const used = new Set<number>();
+    for (const item of items) {
+      used.add(item.productionPort);
+      used.add(item.stagingPort);
+    }
+    for (const d of deployments) {
+      if (Number.isInteger(d.appPort)) used.add(d.appPort);
+    }
+
+    const productionPort = pickDistinctPort(tpl.defaultPort, used);
+    const stagingPreferred = tpl.defaultPort + 100 <= 64500 ? tpl.defaultPort + 100 : tpl.defaultPort + 1;
+    const stagingPort = pickDistinctPort(stagingPreferred, used);
+
+    const created: StoredRepoEnvEntry = {
+      repoId: repo.id,
+      stagingPort,
+      productionPort,
+      internalPort: tpl.defaultPort,
+      healthPath: tpl.healthPath || '/health',
+      updatedAt: new Date().toISOString(),
+    };
+    await atomicWriteJson(filePath, [...items, created], { keepBackup: true });
+    return created;
+  });
+
+  const prodDep =
+    deployments.find((d) => d.repoId === repo.id && d.environment === 'production') || null;
+  const stgDep =
+    deployments.find((d) => d.repoId === repo.id && d.environment === 'staging') || null;
+
+  return {
+    staging: buildInstance({
+      repo,
+      environment: 'staging',
+      port: entry.stagingPort,
+      internalPort: entry.internalPort,
+      healthPath: entry.healthPath,
+      serverHost,
+      deploymentHint: stgDep,
+    }),
+    production: buildInstance({
+      repo,
+      environment: 'production',
+      port: entry.productionPort,
+      internalPort: entry.internalPort,
+      healthPath: entry.healthPath,
+      serverHost,
+      deploymentHint: prodDep,
+    }),
+  };
+}
+
+export async function attachEnvironmentsToRepos<
+  T extends { repo: Pick<ManagedRepo, 'id' | 'name' | 'templateId' | 'branchSetup' | 'projectId'> }
+>(items: T[], deployments: DeploymentPortHint[] = []): Promise<Array<T & { environments: RepoEnvironmentsMap }>> {
+  const results: Array<T & { environments: RepoEnvironmentsMap }> = [];
+  for (const item of items) {
+    const environments = await ensureRepoEnvironmentInstances(item.repo, deployments);
+    results.push({ ...item, environments });
+  }
+  return results;
+}

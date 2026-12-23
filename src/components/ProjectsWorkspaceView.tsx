@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
   Eye,
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
+  Globe,
   Layers,
   Monitor,
   Pencil,
@@ -18,6 +21,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type {
+  AppEnvironment,
+  LanNetworkInfo,
   OperatorRole,
   PlatformDeploymentRecord,
   ProjectWithCounts,
@@ -45,6 +50,7 @@ interface ProjectsWorkspaceViewProps {
 }
 
 const DEFAULT_PROJECT_ID = 'proj-default';
+const ACTIVE_ENV_STORAGE_KEY = 'secops_projects_active_env';
 
 export function ProjectsWorkspaceView({
   projects,
@@ -64,6 +70,19 @@ export function ProjectsWorkspaceView({
 }: ProjectsWorkspaceViewProps) {
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState<'all' | 'populated' | 'empty'>('all');
+  const [activeEnv, setActiveEnv] = useState<AppEnvironment>(() => {
+    try {
+      const saved = window.localStorage.getItem(ACTIVE_ENV_STORAGE_KEY);
+      if (saved === 'production' || saved === 'staging') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'staging';
+  });
+  const [lanNetwork, setLanNetwork] = useState<LanNetworkInfo>({
+    serverHost: '192.168.117.144',
+    subnet: '192.168.117.0/24',
+  });
   const [projectDialogMode, setProjectDialogMode] = useState<'create' | 'rename' | null>(null);
   const [dialogName, setDialogName] = useState('');
   const [dialogDesc, setDialogDesc] = useState('');
@@ -75,6 +94,29 @@ export function ProjectsWorkspaceView({
   const isFrontendDev = userRole === 'frontend-dev';
   const isBackendDev = userRole === 'backend-dev';
   const isCelluleLead = userRole === 'cellule-lead';
+  const isProd = activeEnv === 'production';
+
+  useEffect(() => {
+    void api
+      .listProjects()
+      .then((res) => {
+        if (res.lanNetwork?.serverHost) {
+          setLanNetwork(res.lanNetwork);
+        }
+      })
+      .catch(() => {
+        // keep default LAN info
+      });
+  }, []);
+
+  const handleChangeEnv = (nextEnv: AppEnvironment) => {
+    setActiveEnv(nextEnv);
+    try {
+      window.localStorage.setItem(ACTIVE_ENV_STORAGE_KEY, nextEnv);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const activeProject = useMemo(
     () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
@@ -359,6 +401,35 @@ export function ProjectsWorkspaceView({
               />
             </div>
 
+            {/* Top-right Environment Dropdown (Staging=Green / Production=Red) */}
+            <div className="relative shrink-0">
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none w-2 h-2 rounded-full absolute start-3 top-1/2 -translate-y-1/2 ${
+                  isProd ? 'bg-red-500' : 'bg-emerald-500'
+                }`}
+              />
+              <select
+                value={activeEnv}
+                onChange={(e) => handleChangeEnv(e.target.value as AppEnvironment)}
+                aria-label={isAr ? 'اختر البيئة' : 'Environnement actif'}
+                className={`appearance-none min-h-[40px] ps-7 pe-8 text-xs font-semibold rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                  isProd
+                    ? 'bg-red-50 dark:bg-red-950/35 border-red-300 dark:border-red-700/80 text-red-700 dark:text-red-300 focus-visible:ring-red-500'
+                    : 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-700/80 text-emerald-700 dark:text-emerald-300 focus-visible:ring-emerald-500'
+                }`}
+              >
+                <option value="staging">Staging (develop)</option>
+                <option value="production">Production (main)</option>
+              </select>
+              <ChevronDown
+                aria-hidden="true"
+                className={`pointer-events-none w-3.5 h-3.5 absolute end-2.5 top-1/2 -translate-y-1/2 ${
+                  isProd ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              />
+            </div>
+
             {activeProject ? (
               <>
                 {isSecOpsLead && !activeProject.isSystem && (
@@ -404,6 +475,52 @@ export function ProjectsWorkspaceView({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Color-coded active environment banner (Green=Staging / Red=Production) */}
+      <div
+        className={`rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs ${
+          isProd
+            ? 'border-red-200/90 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/20 text-red-900 dark:text-red-100'
+            : 'border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-100'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <span
+              className={`w-2 h-2 rounded-full ${isProd ? 'bg-red-500' : 'bg-emerald-500'}`}
+              aria-hidden="true"
+            />
+            <span>
+              {isProd
+                ? isAr
+                  ? 'بيئة الإنتاج (Production)'
+                  : 'Environnement Production'
+                : isAr
+                  ? 'بيئة التجريب (Staging)'
+                  : 'Environnement Staging'}
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-mono font-medium">
+            <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{isProd ? 'main' : 'develop'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-mono">
+            <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {lanNetwork.serverHost} ({lanNetwork.subnet})
+            </span>
+          </span>
+        </div>
+        <span className="text-[11px] font-medium opacity-85">
+          {isProd
+            ? isAr
+              ? 'حاويات وشبكات وبيانات اعتماد معزولة تماماً عن Staging'
+              : 'Instances, conteneurs, ports & secrets strictement isolés du Staging'
+            : isAr
+              ? 'بيئة اختبار معزولة — لن تؤثر تغييراتك على Production'
+              : 'Instances de test isolées — aucun impact sur la Production'}
+        </span>
       </div>
 
       {/* View 1: Projects Grid */}
@@ -695,7 +812,13 @@ export function ProjectsWorkspaceView({
                         currentProjectId={activeProject.id}
                         userRole={userRole}
                         isAr={isAr}
-                        deployment={deployments.find((d) => d.repoId === detail.repo.id) || null}
+                        activeEnv={activeEnv}
+                        lanServerHost={lanNetwork.serverHost}
+                        deployment={
+                          deployments.find(
+                            (d) => d.repoId === detail.repo.id && d.environment === activeEnv
+                          ) || null
+                        }
                         onOpenRepo={onOpenRepo}
                         onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
@@ -746,7 +869,13 @@ export function ProjectsWorkspaceView({
                         currentProjectId={activeProject.id}
                         userRole={userRole}
                         isAr={isAr}
-                        deployment={deployments.find((d) => d.repoId === detail.repo.id) || null}
+                        activeEnv={activeEnv}
+                        lanServerHost={lanNetwork.serverHost}
+                        deployment={
+                          deployments.find(
+                            (d) => d.repoId === detail.repo.id && d.environment === activeEnv
+                          ) || null
+                        }
                         onOpenRepo={onOpenRepo}
                         onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
@@ -768,6 +897,8 @@ export function ProjectsWorkspaceView({
             projectName={activeProject.name}
             userRole={userRole}
             isAr={isAr}
+            activeEnv={activeEnv}
+            lanServerHost={lanNetwork.serverHost}
             onNotify={onNotify}
           />
         </div>

@@ -3745,7 +3745,7 @@ export function DeployStudioView({
               <input
                 type="text"
                 required
-                placeholder="IP / Hôte (ex: 192.168.10.24)"
+                placeholder="IP / Hôte (ex: 192.168.117.144)"
                 value={nodeHost}
                 onChange={(e) => setNodeHost(e.target.value)}
                 className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] font-mono"

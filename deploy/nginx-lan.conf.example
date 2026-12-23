@@ -8,13 +8,18 @@ upstream git_sync_backend {
 
 server {
     listen 80;
-    server_name git-sync.lan; # Remplacer par votre domaine interne ou FQDN
+    server_name 192.168.117.144 git-sync.lan; # Serveur LAN (réseau 192.168.117.0/24) ou FQDN interne
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    server_name git-sync.lan;
+    server_name 192.168.117.144 git-sync.lan;
+
+    # Restriction optionnelle au sous-réseau local
+    # allow 192.168.117.0/24;
+    # allow 127.0.0.1;
+    # deny all;
 
     # Certificats TLS internes (mkcert / CA interne / Let's Encrypt)
     ssl_certificate     /etc/ssl/certs/git-sync.crt;

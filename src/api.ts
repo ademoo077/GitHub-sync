@@ -202,7 +202,10 @@ export const api = {
   deleteTeamUser: (id: string) =>
     request<{ ok: boolean }>(`/api/auth/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listProjects: () => request<{ projects: ProjectWithCounts[] }>('/api/projects'),
+  listProjects: () =>
+    request<{ projects: ProjectWithCounts[]; lanNetwork?: { serverHost: string; subnet: string } }>(
+      '/api/projects'
+    ),
 
   getProject: (id: string) =>
     request<{
@@ -243,15 +246,29 @@ export const api = {
     request<{ catalog: ComponentCatalogItem[] }>('/api/components/catalog'),
 
   listProjectComponents: (projectId: string) =>
-    request<{ components: ProjectComponentView[] }>(
+    request<{ components: ProjectComponentView[]; lanNetwork?: { serverHost: string; subnet: string } }>(
       `/api/projects/${encodeURIComponent(projectId)}/components`
     ),
 
   createProjectComponent: (
     projectId: string,
-    payload: { type: ComponentType; name: string; environment: ComponentEnvironment }
+    payload: {
+      type: ComponentType;
+      name: string;
+      environment: ComponentEnvironment | 'both';
+      createBoth?: boolean;
+    }
   ) =>
-    request<{ component: ProjectComponentView; credentials: ComponentCredentials }>(
+    request<{
+      component: ProjectComponentView;
+      credentials: ComponentCredentials;
+      components?: ProjectComponentView[];
+      pairGroupId?: string;
+      credentialsByEnv?: {
+        staging: ComponentCredentials;
+        production: ComponentCredentials;
+      };
+    }>(
       `/api/projects/${encodeURIComponent(projectId)}/components`,
       {
         method: 'POST',

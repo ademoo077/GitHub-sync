@@ -3,6 +3,7 @@ import {
   ComponentForbiddenError,
   ComponentValidationError,
   createProjectComponent,
+  createProjectComponentPair,
   deleteProjectComponent,
   getComponentComposeManifest,
   listAllComponents,
@@ -12,6 +13,7 @@ import {
   restartProjectComponent,
   revealComponentCredentials,
 } from '../componentService.ts';
+import { getLanNetworkInfo } from '../networkConfig.ts';
 import { type AuthRequest, sendSafeError } from './middleware.ts';
 
 function handleComponentError(res: express.Response, err: unknown, fallback: string) {
@@ -78,7 +80,7 @@ export function createComponentRouter(): express.Router {
     const authReq = req as AuthRequest;
     try {
       const components = await listComponentsForProject(req.params.projectId, authReq.authRole);
-      res.json({ components });
+      res.json({ components, lanNetwork: getLanNetworkInfo() });
     } catch (err) {
       handleComponentError(res, err, 'Erreur chargement composants du projet');
     }
@@ -87,6 +89,22 @@ export function createComponentRouter(): express.Router {
   router.post('/api/projects/:projectId/components', async (req, res) => {
     const authReq = req as AuthRequest;
     try {
+      const wantsBoth =
+        req.body?.environment === 'both' || req.body?.createBoth === true;
+      if (wantsBoth) {
+        const result = await createProjectComponentPair(
+          {
+            projectId: req.params.projectId,
+            type: String(req.body?.type || ''),
+            name: String(req.body?.name || ''),
+          },
+          authReq.authUser || 'operator',
+          authReq.authRole
+        );
+        res.status(201).json(result);
+        return;
+      }
+
       const result = await createProjectComponent(
         {
           projectId: req.params.projectId,

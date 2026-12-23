@@ -1,6 +1,7 @@
 import express from 'express';
 import { runPreDeployBackupsForRepo } from '../backupService.ts';
-import { removeProjectCompletely } from '../deployPlatformService.ts';
+import { listDeployments, removeProjectCompletely } from '../deployPlatformService.ts';
+import { attachEnvironmentsToRepos, ensureRepoEnvironmentInstances } from '../repoEnvInstancesService.ts';
 import { createRepository } from '../repositoryFactory.ts';
 import {
   addRepo,
@@ -61,8 +62,12 @@ export function createGitGithubRouter(): express.Router {
 
   router.get('/api/repos', async (_req, res) => {
     try {
-      const repos = await listReposWithStatus();
-      res.json({ repos });
+      const [repos, deployments] = await Promise.all([
+        listReposWithStatus(),
+        listDeployments().catch(() => []),
+      ]);
+      const enriched = await attachEnvironmentsToRepos(repos, deployments);
+      res.json({ repos: enriched });
     } catch (err) {
       sendSafeError(res, err, 'Erreur serveur', 500);
     }
@@ -259,12 +264,14 @@ export function createGitGithubRouter(): express.Router {
         ...payload,
         onProgress: sendEvent,
       });
+      const environments = await ensureRepoEnvironmentInstances(repo.repo).catch(() => undefined);
+      const enrichedRepo = environments ? { ...repo, environments } : repo;
       const quickstart = buildRepoQuickstart(repo);
       sendEvent({
         step: 'done',
         status: 'completed',
         label: 'Dépôt prêt à cloner',
-        repo,
+        repo: enrichedRepo,
         quickstart,
       });
     } catch (err) {
@@ -287,8 +294,10 @@ export function createGitGithubRouter(): express.Router {
     try {
       const { payload } = await prepareRepoCreationPayload(authReq, req.body);
       const repo = await createRepository(payload);
+      const environments = await ensureRepoEnvironmentInstances(repo.repo).catch(() => undefined);
+      const enrichedRepo = environments ? { ...repo, environments } : repo;
       const quickstart = buildRepoQuickstart(repo);
-      res.status(201).json({ repo, quickstart });
+      res.status(201).json({ repo: enrichedRepo, quickstart });
     } catch (err) {
       const statusCode =
         err && typeof err === 'object' && 'statusCode' in err && Number((err as { statusCode?: number }).statusCode) === 403

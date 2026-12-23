@@ -267,6 +267,36 @@ export interface SnapshotTag {
   date: string;
 }
 
+export type AppEnvironment = 'staging' | 'production';
+
+export interface LanNetworkInfo {
+  serverHost: string;
+  subnet: string;
+}
+
+export interface RepoEnvironmentInstance {
+  environment: AppEnvironment;
+  branch: string;
+  containerName: string;
+  composeProject: string;
+  networkName: string;
+  host: string;
+  port: number;
+  internalPort: number;
+  externalUrl: string;
+  healthPath: string;
+  healthUrl: string;
+  envSecretNamespace: AppEnvironment;
+  linkedDeploymentId?: string | null;
+  activeSlot?: 'blue' | 'green' | null;
+  deployed?: boolean;
+}
+
+export interface RepoEnvironmentsMap {
+  staging: RepoEnvironmentInstance;
+  production: RepoEnvironmentInstance;
+}
+
 export interface RepoStatusDetail {
   repo: RepoSummary;
   currentBranch: string;
@@ -277,6 +307,7 @@ export interface RepoStatusDetail {
   conflicts: string[];
   commits: CommitInfo[];
   snapshots: SnapshotTag[];
+  environments?: RepoEnvironmentsMap;
   stateLabel:
     | 'Synchronisé'
     | 'Serveur en avance'
@@ -1409,10 +1440,13 @@ export interface ProjectComponentView {
   status: ComponentStatus;
   runtimeMode: 'docker-live' | 'compose-ready';
   host: string;
+  externalHost: string;
+  externalUrl: string;
   internalHost: string;
   port: number;
   internalPort: number;
   secretRef: string;
+  pairGroupId?: string;
   engine: 'postgresql-18' | 'redis-8.2' | 'garage-s3';
   image: string;
   volumeName: string;
@@ -1437,12 +1471,14 @@ export interface ProjectComponentView {
 export interface PostgresCredentials {
   type: 'postgres';
   host: string;
+  externalHost?: string;
   internalHost: string;
   port: number;
   database: string;
   username: string;
   password: string;
   url: string;
+  externalUrl?: string;
   internalUrl: string;
   envBlock: string;
 }
@@ -1450,10 +1486,12 @@ export interface PostgresCredentials {
 export interface RedisCredentials {
   type: 'redis';
   host: string;
+  externalHost?: string;
   internalHost: string;
   port: number;
   password: string;
   url: string;
+  externalUrl?: string;
   internalUrl: string;
   envBlock: string;
 }
@@ -1461,6 +1499,7 @@ export interface RedisCredentials {
 export interface S3Credentials {
   type: 's3';
   endpoint: string;
+  externalEndpoint?: string;
   internalEndpoint: string;
   accessKey: string;
   secretKey: string;

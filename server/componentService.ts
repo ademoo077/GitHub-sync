@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { OperatorRole } from './authService.ts';
 import { decryptSecretText, encryptSecretText } from './envVaultService.ts';
+import { getLanServerHost, getLanSubnet } from './networkConfig.ts';
 import { listProjects } from './projectService.ts';
 import { appendAuditLog, normalizeActorRole } from './secopsWorkflowService.ts';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
@@ -25,10 +26,13 @@ export interface ProjectComponent {
   status: ComponentStatus;
   runtimeMode: 'docker-live' | 'compose-ready';
   host: string;
+  externalHost?: string;
+  externalUrl?: string;
   internalHost: string;
   port: number;
   internalPort: number;
   secretRef: string;
+  pairGroupId?: string;
   engine: 'postgresql-18' | 'redis-8.2' | 'garage-s3';
   image: string;
   volumeName: string;
@@ -46,12 +50,14 @@ export interface ProjectComponent {
 export interface PostgresCredentials {
   type: 'postgres';
   host: string;
+  externalHost?: string;
   internalHost: string;
   port: number;
   database: string;
   username: string;
   password: string;
   url: string;
+  externalUrl?: string;
   internalUrl: string;
   envBlock: string;
 }
@@ -59,10 +65,12 @@ export interface PostgresCredentials {
 export interface RedisCredentials {
   type: 'redis';
   host: string;
+  externalHost?: string;
   internalHost: string;
   port: number;
   password: string;
   url: string;
+  externalUrl?: string;
   internalUrl: string;
   envBlock: string;
 }
@@ -70,6 +78,7 @@ export interface RedisCredentials {
 export interface S3Credentials {
   type: 's3';
   endpoint: string;
+  externalEndpoint?: string;
   internalEndpoint: string;
   accessKey: string;
   secretKey: string;
@@ -82,6 +91,8 @@ export interface S3Credentials {
 export type ComponentCredentials = PostgresCredentials | RedisCredentials | S3Credentials;
 
 export interface ComponentView extends ProjectComponent {
+  externalHost: string;
+  externalUrl: string;
   credentialsMasked: Record<string, string>;
   permissions: {
     canReveal: boolean;
@@ -268,27 +279,50 @@ function maskSecret(val: string): string {
   return `••••••••${val.slice(-4)}`;
 }
 
+function resolveExternalHost(component: ProjectComponent): string {
+  return component.externalHost?.trim() || getLanServerHost();
+}
+
+function buildComponentExternalUrl(component: ProjectComponent): string {
+  const extHost = resolveExternalHost(component);
+  if (component.type === 'postgres') {
+    return `postgresql://${extHost}:${component.port}`;
+  }
+  if (component.type === 'redis') {
+    return `redis://${extHost}:${component.port}`;
+  }
+  return `http://${extHost}:${component.port}`;
+}
+
 function buildMaskedCredentials(component: ProjectComponent): Record<string, string> {
+  const extHost = resolveExternalHost(component);
+  const extUrl = buildComponentExternalUrl(component);
   if (component.type === 'postgres') {
     return {
       host: component.host,
+      externalHost: extHost,
+      externalUrl: extUrl,
       port: String(component.port),
       database: '••••••••',
       username: '••••••••',
       password: '••••••••••••',
-      url: `postgresql://••••:••••@${component.host}:${component.port}/••••`,
+      url: `postgresql://••••:••••@${extHost}:${component.port}/••••`,
     };
   }
   if (component.type === 'redis') {
     return {
       host: component.host,
+      externalHost: extHost,
+      externalUrl: extUrl,
       port: String(component.port),
       password: '••••••••••••',
-      url: `redis://:••••@${component.host}:${component.port}`,
+      url: `redis://:••••@${extHost}:${component.port}`,
     };
   }
   return {
-    endpoint: `http://${component.host}:${component.port}`,
+    externalHost: extHost,
+    externalUrl: extUrl,
+    endpoint: extUrl,
     accessKey: '••••••••',
     secretKey: '••••••••••••',
     bucket: component.bucket || `${component.slug}-bucket`,
@@ -297,8 +331,12 @@ function buildMaskedCredentials(component: ProjectComponent): Record<string, str
 }
 
 function toComponentView(component: ProjectComponent, role?: OperatorRole): ComponentView {
+  const externalHost = resolveExternalHost(component);
+  const externalUrl = buildComponentExternalUrl(component);
   return {
     ...component,
+    externalHost,
+    externalUrl,
     credentialsMasked: buildMaskedCredentials(component),
     permissions: {
       canReveal: canRevealComponentCredentials(role, component.environment),
@@ -352,32 +390,39 @@ async function readComponentSecrets(secretRef: string): Promise<ComponentCredent
 function generateCredentialsForComponent(
   component: ProjectComponent
 ): { credentials: ComponentCredentials; adminToken?: string } {
+  const extHost = resolveExternalHost(component);
   if (component.type === 'postgres') {
-    const database = toDbIdentifier(component.slug, 'db');
-    const username = toDbIdentifier(component.slug, 'usr');
+    const envSuffix = component.environment === 'production' ? 'prod' : 'stg';
+    const database = toDbIdentifier(`${component.slug}_${envSuffix}`, 'db');
+    const username = toDbIdentifier(`${component.slug}_${envSuffix}`, 'usr');
     const password = strongRandomSecret(24);
     const encPwd = encodeURIComponent(password);
     const url = `postgresql://${username}:${encPwd}@${component.host}:${component.port}/${database}`;
+    const externalUrl = `postgresql://${username}:${encPwd}@${extHost}:${component.port}/${database}`;
     const internalUrl = `postgresql://${username}:${encPwd}@${component.internalHost}:${component.internalPort}/${database}`;
     const envBlock = [
+      `# Environnement: ${component.environment.toUpperCase()} (LAN ${extHost})`,
       `DB_CONNECTION=pgsql`,
-      `DB_HOST=${component.host}`,
+      `DB_HOST=${extHost}`,
       `DB_PORT=${component.port}`,
       `DB_DATABASE=${database}`,
       `DB_USERNAME=${username}`,
       `DB_PASSWORD=${password}`,
-      `DATABASE_URL=${url}`,
+      `DATABASE_URL=${externalUrl}`,
+      `# Interne Docker: ${internalUrl}`,
     ].join('\n');
     return {
       credentials: {
         type: 'postgres',
         host: component.host,
+        externalHost: extHost,
         internalHost: component.internalHost,
         port: component.port,
         database,
         username,
         password,
         url,
+        externalUrl,
         internalUrl,
         envBlock,
       },
@@ -388,21 +433,26 @@ function generateCredentialsForComponent(
     const password = strongRandomSecret(24);
     const encPwd = encodeURIComponent(password);
     const url = `redis://:${encPwd}@${component.host}:${component.port}`;
+    const externalUrl = `redis://:${encPwd}@${extHost}:${component.port}`;
     const internalUrl = `redis://:${encPwd}@${component.internalHost}:${component.internalPort}`;
     const envBlock = [
-      `REDIS_HOST=${component.host}`,
+      `# Environnement: ${component.environment.toUpperCase()} (LAN ${extHost})`,
+      `REDIS_HOST=${extHost}`,
       `REDIS_PORT=${component.port}`,
       `REDIS_PASSWORD=${password}`,
-      `REDIS_URL=${url}`,
+      `REDIS_URL=${externalUrl}`,
+      `# Interne Docker: ${internalUrl}`,
     ].join('\n');
     return {
       credentials: {
         type: 'redis',
         host: component.host,
+        externalHost: extHost,
         internalHost: component.internalHost,
         port: component.port,
         password,
         url,
+        externalUrl,
         internalUrl,
         envBlock,
       },
@@ -415,26 +465,30 @@ function generateCredentialsForComponent(
   const secretKey = crypto.randomBytes(32).toString('hex');
   const adminToken = strongRandomSecret(32);
   const endpoint = `http://${component.host}:${component.port}`;
+  const externalEndpoint = `http://${extHost}:${component.port}`;
   const internalEndpoint = `http://${component.internalHost}:${component.internalPort}`;
   const region = 'garage';
   const envBlock = [
-    `S3_ENDPOINT=${endpoint}`,
+    `# Environnement: ${component.environment.toUpperCase()} (LAN ${extHost})`,
+    `S3_ENDPOINT=${externalEndpoint}`,
     `S3_REGION=${region}`,
     `S3_BUCKET=${bucket}`,
     `S3_ACCESS_KEY_ID=${accessKey}`,
     `S3_SECRET_ACCESS_KEY=${secretKey}`,
     `S3_USE_PATH_STYLE_ENDPOINT=true`,
-    `AWS_ENDPOINT=${endpoint}`,
+    `AWS_ENDPOINT=${externalEndpoint}`,
     `AWS_DEFAULT_REGION=${region}`,
     `AWS_BUCKET=${bucket}`,
     `AWS_ACCESS_KEY_ID=${accessKey}`,
     `AWS_SECRET_ACCESS_KEY=${secretKey}`,
     `AWS_USE_PATH_STYLE_ENDPOINT=true`,
+    `# Interne Docker: ${internalEndpoint}`,
   ].join('\n');
   return {
     credentials: {
       type: 's3',
       endpoint,
+      externalEndpoint,
       internalEndpoint,
       accessKey,
       secretKey,
@@ -450,8 +504,11 @@ function generateCredentialsForComponent(
 export function buildComponentComposeYaml(component: ProjectComponent): string {
   const serviceName = component.internalHost;
   const memMb = `${component.memoryLimitMb}M`;
+  const extHost = resolveExternalHost(component);
+  const subnet = getLanSubnet();
   if (component.type === 'postgres') {
     return `# Composant PostgreSQL 18 (${component.environment}) — Généré par SecOps & Git Sync
+# Adresse LAN serveur: ${extHost}:${component.port} (sous-réseau ${subnet})
 # Aucun secret en clair : injecté au démarrage via env_file chiffré.
 services:
   ${serviceName}:
@@ -716,7 +773,8 @@ export async function createProjectComponent(
     const bucket = type === 's3' ? `${project.slug}-${slug}-${environment}`.slice(0, 56) : undefined;
 
     const dockerLive = await isDockerEngineAvailable();
-    const component: ProjectComponent = {
+    const externalHost = getLanServerHost();
+    const baseComponent: ProjectComponent = {
       id,
       projectId: project.id,
       type,
@@ -726,6 +784,7 @@ export async function createProjectComponent(
       status: dockerLive ? 'running' : 'ready-compose',
       runtimeMode: dockerLive ? 'docker-live' : 'compose-ready',
       host: '127.0.0.1',
+      externalHost,
       internalHost,
       port,
       internalPort: spec.internalPort,
@@ -743,6 +802,10 @@ export async function createProjectComponent(
       createdAt: now,
       updatedAt: now,
     };
+    const component: ProjectComponent = {
+      ...baseComponent,
+      externalUrl: buildComponentExternalUrl(baseComponent),
+    };
 
     const { credentials, adminToken } = generateCredentialsForComponent(component);
     await saveComponentSecrets(component, credentials, adminToken);
@@ -759,12 +822,179 @@ export async function createProjectComponent(
     actorRole: normalizeActorRole(actorRole),
     target: `${project.slug}/${created.component.name} (${environment})`,
     status: 'ok',
-    detail: `Composant ${type} (${created.component.image}) provisionné sur port interne ${created.component.port} (volume ${created.component.volumeMountPath}, réseau ${created.component.networkName}).`,
+    detail: `Composant ${type} (${created.component.image}) provisionné sur ${created.component.externalHost}:${created.component.port} (volume ${created.component.volumeMountPath}, réseau ${created.component.networkName}).`,
   });
 
   return {
     component: toComponentView(created.component, actorRole),
     credentials: created.credentials,
+  };
+}
+
+export async function createProjectComponentPair(
+  input: {
+    projectId: string;
+    type: string;
+    name: string;
+  },
+  actor: string,
+  actorRole?: OperatorRole
+): Promise<{
+  pairGroupId: string;
+  components: ComponentView[];
+  component: ComponentView;
+  credentials: ComponentCredentials;
+  credentialsByEnv: {
+    staging: ComponentCredentials;
+    production: ComponentCredentials;
+  };
+}> {
+  const type = String(input.type || '').trim().toLowerCase() as ComponentType;
+  if (type !== 'postgres' && type !== 'redis' && type !== 's3') {
+    throw new ComponentValidationError('Type de composant invalide (attendu : postgres, redis ou s3).');
+  }
+
+  if (!canCreateComponent(actorRole, 'staging') || !canCreateComponent(actorRole, 'production')) {
+    await appendAuditLog({
+      category: 'security',
+      action: 'component.create.denied',
+      actor,
+      actorRole: normalizeActorRole(actorRole),
+      target: `${input.projectId}/${input.name || type} (staging+production)`,
+      status: 'denied',
+      detail: `Création jumelée ${type} (staging+production) refusée pour le rôle ${actorRole || 'inconnu'}.`,
+    });
+    throw new ComponentForbiddenError(
+      'Permission refusée (HTTP 403) : seul le Responsable SecOps peut créer les instances Staging et Production en même temps.'
+    );
+  }
+
+  const rawName = (input.name || '').trim();
+  if (rawName.length < 2 || rawName.length > 48) {
+    throw new ComponentValidationError('Le nom du composant doit contenir entre 2 et 48 caractères.');
+  }
+  const slug = slugify(rawName);
+  if (!slug) {
+    throw new ComponentValidationError('Nom de composant invalide.');
+  }
+
+  const projects = await listProjects();
+  const project = projects.find((p) => p.id === input.projectId || p.slug === input.projectId);
+  if (!project) {
+    throw new ComponentValidationError(`Projet introuvable (${input.projectId}).`);
+  }
+
+  const pairGroupId = `pair-${crypto.randomBytes(4).toString('hex')}`;
+  const dockerLive = await isDockerEngineAvailable();
+  const externalHost = getLanServerHost();
+  const spec = PINNED_COMPONENT_IMAGES[type];
+
+  const created = await withFileLock(getComponentsRegistryPath(), async () => {
+    const existing = await readComponentsRaw();
+    for (const env of ['staging', 'production'] as const) {
+      if (
+        existing.some(
+          (c) =>
+            c.projectId === project.id &&
+            c.slug === slug &&
+            c.environment === env &&
+            c.type === type
+        )
+      ) {
+        throw new ComponentValidationError(
+          `Un composant ${type} nommé « ${rawName} » existe déjà en ${env} pour ce projet.`
+        );
+      }
+    }
+
+    const workingList = [...existing];
+    const now = new Date().toISOString();
+
+    const makeInstance = (env: ComponentEnvironment) => {
+      const port = allocatePort(workingList, type);
+      const id = `cmp-${crypto.randomBytes(4).toString('hex')}`;
+      const secretRef = `cmp_${id}`;
+      const internalHost = `cmp-${project.slug.slice(0, 14)}-${slug.slice(0, 16)}-${env === 'production' ? 'prod' : 'stg'}`;
+      const networkName = `proj_${project.slug.replace(/-/g, '_')}_${env}_internal`;
+      const volumeName = `vol_${internalHost.replace(/-/g, '_')}`;
+      const bucket = type === 's3' ? `${project.slug}-${slug}-${env}`.slice(0, 56) : undefined;
+      const base: ProjectComponent = {
+        id,
+        projectId: project.id,
+        type,
+        name: rawName,
+        slug,
+        environment: env,
+        status: dockerLive ? 'running' : 'ready-compose',
+        runtimeMode: dockerLive ? 'docker-live' : 'compose-ready',
+        host: '127.0.0.1',
+        externalHost,
+        internalHost,
+        port,
+        internalPort: spec.internalPort,
+        secretRef,
+        pairGroupId,
+        engine: spec.engine,
+        image: spec.image,
+        volumeName,
+        volumeMountPath: spec.volumeMountPath,
+        networkName,
+        cpuLimit: spec.cpuLimit,
+        memoryLimitMb: spec.memoryLimitMb,
+        healthcheckSummary: spec.healthcheckSummary,
+        bucket,
+        createdBy: actor || 'operator',
+        createdAt: now,
+        updatedAt: now,
+      };
+      const component: ProjectComponent = {
+        ...base,
+        externalUrl: buildComponentExternalUrl(base),
+      };
+      workingList.push(component);
+      return component;
+    };
+
+    const stagingComponent = makeInstance('staging');
+    const prodComponent = makeInstance('production');
+
+    const stgSec = generateCredentialsForComponent(stagingComponent);
+    const prodSec = generateCredentialsForComponent(prodComponent);
+
+    await saveComponentSecrets(stagingComponent, stgSec.credentials, stgSec.adminToken);
+    await saveComponentSecrets(prodComponent, prodSec.credentials, prodSec.adminToken);
+    await writeComponentComposeFiles(project.slug, stagingComponent);
+    await writeComponentComposeFiles(project.slug, prodComponent);
+    await writeComponentsRaw(workingList);
+
+    return {
+      staging: { component: stagingComponent, credentials: stgSec.credentials },
+      production: { component: prodComponent, credentials: prodSec.credentials },
+    };
+  });
+
+  await appendAuditLog({
+    category: 'deploy',
+    action: 'component.create',
+    actor,
+    actorRole: normalizeActorRole(actorRole),
+    target: `${project.slug}/${rawName} (staging+production)`,
+    status: 'ok',
+    detail: `Paire isolée ${type} (${spec.image}) créée : staging ${created.staging.component.externalHost}:${created.staging.component.port} & production ${created.production.component.externalHost}:${created.production.component.port}.`,
+  });
+
+  const stagingView = toComponentView(created.staging.component, actorRole);
+  const prodView = toComponentView(created.production.component, actorRole);
+
+  return {
+    pairGroupId,
+    components: [stagingView, prodView],
+    component: stagingView,
+    credentials: created.staging.credentials,
+    credentialsByEnv: {
+      staging: created.staging.credentials,
+      production: created.production.credentials,
+    },
   };
 }
 
