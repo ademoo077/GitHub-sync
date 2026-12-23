@@ -2,7 +2,15 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getReservedHostPorts } from './networkConfig.ts';
+import {
+  describeReservedPort,
+  getAppBindHost,
+  getLanServerHost,
+  getLanSubnet,
+  getReservedHostPorts,
+  isHostPortOccupied,
+} from './networkConfig.ts';
+import { updateRepoEnvironmentPort } from './repoEnvInstancesService.ts';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { promisify } from 'node:util';
 import {
@@ -117,6 +125,7 @@ export interface PlatformDeploymentRecord {
   backupTargetIds: string[];
   platformMonitorId: string | null;
   platformMonitorNote: string;
+  portConflictReason?: string | null;
   lastSteps: BlueGreenStep[];
 }
 
@@ -150,8 +159,17 @@ export function listDeployTemplates(): DeployTemplateInfo[] {
   return STACK_TEMPLATES;
 }
 
+function enrichDeploymentConflict(dep: PlatformDeploymentRecord): PlatformDeploymentRecord {
+  const conflict = describeReservedPort(dep.appPort);
+  return {
+    ...dep,
+    portConflictReason: conflict ? `Port ${dep.appPort} déjà réservé (${conflict})` : null,
+  };
+}
+
 export async function listDeployments(): Promise<PlatformDeploymentRecord[]> {
-  return readDeployments();
+  const items = await readDeployments();
+  return items.map(enrichDeploymentConflict);
 }
 
 export function getUsedPortsOnNode(
@@ -186,21 +204,56 @@ export function allocateAvailableAppPort(
   throw new Error('Aucun port libre disponible sur ce nœud serveur.');
 }
 
+export async function allocateAvailableAppPortAsync(
+  nodeId: string,
+  preferredPort: number,
+  deployments: PlatformDeploymentRecord[],
+  excludeDeploymentId?: string
+): Promise<number> {
+  const filtered = excludeDeploymentId
+    ? deployments.filter((d) => d.id !== excludeDeploymentId)
+    : deployments;
+  const used = getUsedPortsOnNode(nodeId, filtered);
+  const reserved = getReservedHostPorts();
+  const basePreferred = Math.trunc(preferredPort) || 8200;
+  const start = Math.min(64000, Math.max(1024, reserved.has(basePreferred) ? 8200 : basePreferred));
+  for (let p = start; p <= 64500; p += 1) {
+    if (used.has(p) || used.has(p + 100) || reserved.has(p) || reserved.has(p + 100)) {
+      continue;
+    }
+    // Vérifie aussi que le port n'est pas réellement déjà écouté sur l'OS hôte (ex: Coolify sur :8000)
+    const busyPrimary = await isHostPortOccupied(p);
+    if (busyPrimary) continue;
+    const busyGreen = await isHostPortOccupied(p + 100);
+    if (busyGreen) continue;
+    return p;
+  }
+  throw new Error('Aucun port libre disponible sur ce nœud serveur.');
+}
+
 export async function suggestNextAppPort(
   nodeId?: string,
-  preferredPort = 3000
-): Promise<{ nodeId: string; suggestedPort: number; greenPort: number; usedPorts: number[] }> {
+  preferredPort = 8200
+): Promise<{
+  nodeId: string;
+  suggestedPort: number;
+  greenPort: number;
+  usedPorts: number[];
+  reservedPorts: number[];
+}> {
   const nodes = await listServerNodes();
   const targetNode = nodes.find((n) => n.id === nodeId) || nodes[0];
   const resolvedNodeId = targetNode?.id || 'local-control-plane';
   const deployments = await readDeployments();
   const usedSet = getUsedPortsOnNode(resolvedNodeId, deployments);
-  const suggestedPort = allocateAvailableAppPort(resolvedNodeId, preferredPort, deployments);
+  const reserved = getReservedHostPorts();
+  const suggestedPort = await allocateAvailableAppPortAsync(resolvedNodeId, preferredPort, deployments);
   return {
     nodeId: resolvedNodeId,
     suggestedPort,
     greenPort: suggestedPort + 100,
     usedPorts: Array.from(usedSet).sort((a, b) => a - b),
+    reservedPorts: Array.from(reserved).sort((a, b) => a - b),
   };
 }
 
@@ -216,10 +269,12 @@ export function buildComposeFile(opts: {
   containerPort?: number;
   healthPath?: string;
   buildFromDockerfile?: boolean;
+  bindHost?: string;
 }): string {
   const { slug, template, domain, proxyEngine, cpuLimit, memoryLimitMb, hardenRuntime } = opts;
   const containerPort = opts.containerPort || template.defaultPort;
   const hostPort = opts.hostPort || containerPort;
+  const bindHost = opts.bindHost || getAppBindHost();
   const healthPath = opts.healthPath || template.healthPath;
   const memStr = `${memoryLimitMb}M`;
   const hardenBlock = hardenRuntime
@@ -323,7 +378,8 @@ ${hardenBlock}
       app:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${hostPort}:${containerPort}"
+      # Accessible sur le réseau local (192.168.117.0/24) et en local (reverse proxy / healthcheck)
+      - "${bindHost}:${hostPort}:${containerPort}"
     volumes:
       - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       - ./public:/var/www/html/public:ro
@@ -385,7 +441,8 @@ ${hardenBlock}
     env_file:
       - .env
     ports:
-      - "127.0.0.1:${hostPort}:${containerPort}"
+      # Accessible sur le réseau local (192.168.117.0/24) et en local (reverse proxy / healthcheck)
+      - "${bindHost}:${hostPort}:${containerPort}"
 ${template.dbEngine !== 'none' ? `    depends_on:\n      db:\n        condition: service_healthy\n` : ''}    healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${containerPort}${healthPath} || exit 1"]
       interval: 15s
@@ -498,10 +555,12 @@ export function buildGreenOverrideCompose(opts: {
   cpuLimit: string;
   memoryLimitMb: number;
   hardenRuntime: boolean;
+  bindHost?: string;
 }): string {
   const { slug, runtimeImage, port, healthPath, cpuLimit, memoryLimitMb, hardenRuntime } = opts;
   const internalPort = opts.containerPort || port;
   const greenPort = port + 100;
+  const bindHost = opts.bindHost || getAppBindHost();
   const hardenBlock = hardenRuntime
     ? `    user: "1000:1000"
     security_opt:
@@ -509,7 +568,7 @@ export function buildGreenOverrideCompose(opts: {
     cap_drop:
       - ALL`
     : '';
-  return `# Override Blue/Green (Slot GREEN sur 127.0.0.1:${greenPort} partageant la même DB)
+  return `# Override Blue/Green (Slot GREEN sur ${bindHost}:${greenPort} partageant la même DB)
 services:
   app_green:
     image: ${runtimeImage}
@@ -519,7 +578,7 @@ ${hardenBlock}
     env_file:
       - .env
     ports:
-      - "127.0.0.1:${greenPort}:${internalPort}"
+      - "${bindHost}:${greenPort}:${internalPort}"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${internalPort}${healthPath} || exit 1"]
       interval: 15s
@@ -855,10 +914,27 @@ export async function deployPlatform(input: {
     if (!Number.isInteger(manualPort) || manualPort < 1024 || manualPort > 64500) {
       throw new Error('Le port hôte doit être un entier compris entre 1024 et 64500.');
     }
+    const reservedLabel = describeReservedPort(manualPort);
+    if (reservedLabel) {
+      throw new Error(
+        `Le port ${manualPort} est réservé (${reservedLabel}) et ne peut pas être utilisé. Laissez "Auto" pour obtenir un port libre (ex: 8200).`
+      );
+    }
+    const reservedGreenLabel = describeReservedPort(manualPort + 100);
+    if (reservedGreenLabel) {
+      throw new Error(
+        `Le slot Green ${manualPort + 100} est réservé (${reservedGreenLabel}). Laissez "Auto" pour obtenir un port libre.`
+      );
+    }
     const usedOnNode = getUsedPortsOnNode(targetNode.id, existingDeps);
     if (usedOnNode.has(manualPort) || usedOnNode.has(manualPort + 100)) {
       throw new Error(
         `Le port ${manualPort} (ou son slot Green ${manualPort + 100}) est déjà occupé sur ${targetNode.name}. Laissez "Auto" ou choisissez un autre port.`
+      );
+    }
+    if (await isHostPortOccupied(manualPort)) {
+      throw new Error(
+        `Le port ${manualPort} est déjà occupé sur le serveur par un autre service (ex: Coolify). Laissez "Auto" ou choisissez un port libre (ex: 8200).`
       );
     }
   }
@@ -962,11 +1038,12 @@ export async function deployPlatform(input: {
   );
 
   // Allocate collision-free host port (Blue slot = allocatedHostPort, Green slot = allocatedHostPort + 100)
+  // Vérifie également les ports réservés (Coolify: 8000, Plateforme: 4443/3000) + écoute OS en temps réel.
   const latestDeps = await readDeployments();
   const allocatedHostPort =
     input.appPort !== undefined && input.appPort !== null && String(input.appPort) !== ''
       ? Number(input.appPort)
-      : allocateAvailableAppPort(targetNode.id, containerPort, latestDeps);
+      : await allocateAvailableAppPortAsync(targetNode.id, containerPort, latestDeps);
 
   const generatedFilesSet = new Set<string>();
   const hasDockerfile =
@@ -1238,20 +1315,29 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
     await setVaultEntry(repoId, environment, 'DB_ROOT_PASSWORD', dbRootPass);
   }
   await setVaultEntry(repoId, environment, 'APP_SECRET', appSecret);
+  const lanHost = getLanServerHost();
+  const lanSubnet = getLanSubnet();
+  const lanAppUrl = `http://${lanHost}:${allocatedHostPort}`;
+  await setVaultEntry(repoId, environment, 'APP_LAN_HOST', lanHost);
+  await setVaultEntry(repoId, environment, 'APP_LAN_SUBNET', lanSubnet);
+  await setVaultEntry(repoId, environment, 'APP_BIND_HOST', getAppBindHost());
   if (template.id === 'laravel-php') {
-    const isProd = environment === 'production' || environment === 'staging';
+    const isProd = environment === 'production';
     const laravelAppKey = `base64:${crypto.randomBytes(32).toString('base64')}`;
     const redisPass = crypto.randomBytes(16).toString('hex');
     await setVaultEntry(repoId, environment, 'APP_NAME', name);
     await setVaultEntry(repoId, environment, 'APP_KEY', laravelAppKey);
     await setVaultEntry(repoId, environment, 'APP_DEBUG', isProd ? 'false' : 'true');
     await setVaultEntry(repoId, environment, 'APP_TIMEZONE', 'Africa/Algiers');
+    await setVaultEntry(repoId, environment, 'APP_URL', lanAppUrl);
     await setVaultEntry(
       repoId,
       environment,
-      'APP_URL',
-      isProd ? `https://${domain}` : `http://localhost:${allocatedHostPort}`
+      'SANCTUM_STATEFUL_DOMAINS',
+      `${lanHost},${lanHost}:${allocatedHostPort},localhost,127.0.0.1`
     );
+    await setVaultEntry(repoId, environment, 'SESSION_DOMAIN', '');
+    await setVaultEntry(repoId, environment, 'CORS_ALLOWED_ORIGINS', '*');
     await setVaultEntry(repoId, environment, 'APP_LOCALE', 'fr');
     await setVaultEntry(repoId, environment, 'APP_FALLBACK_LOCALE', 'en');
     await setVaultEntry(repoId, environment, 'APP_FAKER_LOCALE', 'fr_FR');
@@ -1475,7 +1561,7 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
       executionStep = {
         label: 'Docker Compose Local',
         status: 'ok',
-        detail: `Conteneurs démarrés localement (${slug}) sur ${nodeNote} (127.0.0.1:${allocatedHostPort} → :${containerPort}).`,
+        detail: `Conteneurs démarrés localement (${slug}) sur ${nodeNote} — accessible sur le LAN : http://${getLanServerHost()}:${allocatedHostPort} (${getAppBindHost()}:${allocatedHostPort} → :${containerPort}).`,
         timestamp: now,
       };
       proxyStep = {
@@ -1565,7 +1651,8 @@ export async function provisionRuntimeAndRegisterDeployment(opts: {
 
   const all = await readDeployments();
   await writeDeployments([record, ...all]);
-  return record;
+  await updateRepoEnvironmentPort(repoId, environment, allocatedHostPort, containerPort, healthPath).catch(() => {});
+  return enrichDeploymentConflict(record);
 }
 
 function bumpPatchVersion(ver: string | null): string {
@@ -2346,5 +2433,182 @@ export async function applyRuntimeHardening(repoId: string): Promise<{
   return {
     message: `Durcissement Runtime appliqué sur ${cleanId}/docker-compose.yml (non-root, cap_drop: ALL, no-new-privileges, réseau interne).`,
     items: await inspectRuntimeHardening(),
+  };
+}
+
+/**
+ * Réalloue en 1 clic le port hôte d'un déploiement existant (ex: migre ramadan-app-backend
+ * hors du port 8000 déjà occupé par Coolify vers un port libre 8200+ accessible sur le LAN).
+ */
+export async function reallocateDeploymentPort(
+  deploymentId: string,
+  requestedPort?: number
+): Promise<{
+  deployment: PlatformDeploymentRecord;
+  previousPort: number;
+  newPort: number;
+  externalUrl: string;
+  restarted: boolean;
+  message: string;
+}> {
+  const cleanId = (deploymentId || '').trim();
+  if (!cleanId) {
+    throw new Error('Identifiant de déploiement invalide.');
+  }
+
+  const list = await readDeployments();
+  const idx = list.findIndex((d) => d.id === cleanId);
+  if (idx < 0) {
+    throw new Error('Déploiement introuvable.');
+  }
+  const dep = list[idx];
+  const previousPort = dep.appPort;
+
+  let newPort: number;
+  if (requestedPort !== undefined && requestedPort !== null && Number.isFinite(requestedPort)) {
+    const candidate = Math.trunc(requestedPort);
+    if (candidate < 1024 || candidate > 64500) {
+      throw new Error('Le port doit être compris entre 1024 et 64500.');
+    }
+    const reservedLabel = describeReservedPort(candidate);
+    if (reservedLabel) {
+      throw new Error(`Le port ${candidate} est déjà réservé (${reservedLabel}).`);
+    }
+    if (await isHostPortOccupied(candidate)) {
+      throw new Error(`Le port ${candidate} est déjà occupé sur le serveur.`);
+    }
+    newPort = candidate;
+  } else {
+    const preferred = dep.environment === 'staging' ? 8300 : 8200;
+    newPort = await allocateAvailableAppPortAsync(dep.nodeId, preferred, list, dep.id);
+  }
+
+  const lanHost = getLanServerHost();
+  const bindHost = getAppBindHost();
+  const externalUrl = `http://${lanHost}:${newPort}`;
+  const slug =
+    dep.name
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 28) || 'app-service';
+  const template = getTemplateById(dep.templateId);
+  const containerPort = dep.containerPort || template.defaultPort;
+  const repoDir = dep.absoluteWorkspacePath || path.resolve(getWorkspacesRoot(), dep.repoId);
+
+  // Met à jour docker-compose.yml & docker-compose.green.yml avec bindHost (0.0.0.0 par défaut)
+  const hasDockerfile = await fs
+    .access(path.join(repoDir, 'Dockerfile'))
+    .then(() => true)
+    .catch(() => false);
+  const composeYaml = buildComposeFile({
+    slug,
+    template,
+    domain: dep.domain,
+    proxyEngine: dep.proxyEngine,
+    cpuLimit: dep.cpuLimit,
+    memoryLimitMb: dep.memoryLimitMb,
+    hardenRuntime: dep.hardened,
+    hostPort: newPort,
+    containerPort,
+    healthPath: dep.healthPath,
+    buildFromDockerfile: hasDockerfile,
+    bindHost,
+  });
+  await fs.writeFile(path.join(repoDir, 'docker-compose.yml'), composeYaml, 'utf-8').catch(() => {});
+
+  if (template.id !== 'postgres-redis') {
+    const greenYaml = buildGreenOverrideCompose({
+      slug,
+      runtimeImage: template.runtimeImage,
+      port: newPort,
+      containerPort,
+      healthPath: dep.healthPath,
+      cpuLimit: dep.cpuLimit,
+      memoryLimitMb: dep.memoryLimitMb,
+      hardenRuntime: dep.hardened,
+      bindHost,
+    });
+    await fs.writeFile(path.join(repoDir, 'docker-compose.green.yml'), greenYaml, 'utf-8').catch(() => {});
+  }
+
+  // Met à jour la config reverse proxy locale
+  const proxyFile = dep.proxyEngine === 'nginx' ? 'nginx.conf' : 'traefik.dynamic.yml';
+  const proxyContent =
+    dep.proxyEngine === 'nginx'
+      ? buildNginxConf(dep.domain, newPort, slug, dep.activeSlot)
+      : buildTraefikDynamicYaml(dep.domain, newPort, slug, dep.activeSlot);
+  await fs.writeFile(path.join(repoDir, proxyFile), proxyContent, 'utf-8').catch(() => {});
+
+  // Met à jour le coffre .env + fichier .env matériel (APP_URL LAN + Sanctum + HOST_PORT)
+  await setVaultEntry(dep.repoId, dep.environment, 'HOST_PORT', String(newPort)).catch(() => {});
+  await setVaultEntry(dep.repoId, dep.environment, 'APP_URL', externalUrl).catch(() => {});
+  await setVaultEntry(dep.repoId, dep.environment, 'APP_LAN_HOST', lanHost).catch(() => {});
+  await setVaultEntry(dep.repoId, dep.environment, 'APP_BIND_HOST', bindHost).catch(() => {});
+  if (template.id === 'laravel-php') {
+    await setVaultEntry(
+      dep.repoId,
+      dep.environment,
+      'SANCTUM_STATEFUL_DOMAINS',
+      `${lanHost},${lanHost}:${newPort},localhost,127.0.0.1`
+    ).catch(() => {});
+  }
+  await materializeRuntimeEnvFile(dep.repoId, dep.environment).catch(() => {});
+
+  if (dep.proxyRouteId) {
+    await updateProxyRouteUpstream(dep.proxyRouteId, `http://127.0.0.1:${newPort}`).catch(() => {});
+  }
+
+  let restarted = false;
+  let healthStatus: PlatformDeploymentRecord['healthStatus'] = dep.healthStatus;
+  if (dep.executionMode === 'local-docker' && (await commandExists('docker'))) {
+    try {
+      await execFileAsync('docker', ['compose', '-p', slug, 'up', '-d', '--force-recreate'], {
+        cwd: repoDir,
+        timeout: 150000,
+      });
+      restarted = true;
+      const probe = await probeLocalOrRemoteSlotHealth({
+        node: undefined,
+        port: newPort,
+        healthPath: dep.healthPath,
+        retries: 3,
+      });
+      healthStatus = probe.ok ? 'healthy' : 'degraded';
+    } catch {
+      healthStatus = 'degraded';
+    }
+  }
+
+  const now = new Date().toISOString();
+  const updatedRecord: PlatformDeploymentRecord = {
+    ...dep,
+    appPort: newPort,
+    healthStatus,
+    lastDeployedAt: now,
+    lastSteps: [
+      {
+        label: 'Migration de port sans collision',
+        status: 'ok',
+        detail: `Port réalloué de :${previousPort} → :${newPort} (${externalUrl}, bind ${bindHost})${restarted ? ' · conteneurs redémarrés' : ''}.`,
+        timestamp: now,
+      },
+      ...dep.lastSteps.slice(0, 5),
+    ],
+  };
+
+  list[idx] = updatedRecord;
+  await writeDeployments(list);
+  await updateRepoEnvironmentPort(dep.repoId, dep.environment, newPort, containerPort, dep.healthPath).catch(() => {});
+
+  return {
+    deployment: enrichDeploymentConflict(updatedRecord),
+    previousPort,
+    newPort,
+    externalUrl,
+    restarted,
+    message: restarted
+      ? `Port migré de :${previousPort} vers :${newPort} et conteneurs redémarrés (${externalUrl}).`
+      : `Port migré de :${previousPort} vers :${newPort} (${externalUrl}). Relancez le déploiement si nécessaire.`,
   };
 }

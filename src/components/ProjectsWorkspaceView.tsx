@@ -352,7 +352,7 @@ export function ProjectsWorkspaceView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
             {!activeProject && projects.length > 0 && (
               <div className="inline-flex items-center gap-0.5 p-1 bg-slate-200/70 dark:bg-[#0C121D] border border-slate-200 dark:border-slate-800 rounded-lg">
                 {(
@@ -397,7 +397,7 @@ export function ProjectsWorkspaceView({
                       : 'Filtrer les projets...'
                 }
                 aria-label={isAr ? 'بحث' : 'Filtrer'}
-                className="min-h-[40px] ps-8 pe-3 w-48 sm:w-56 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+                className="min-h-[40px] ps-8 pe-3 w-40 sm:w-52 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0C121D] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
               />
             </div>
 
@@ -823,6 +823,7 @@ export function ProjectsWorkspaceView({
                         onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
                         onDeleteRepo={onDeleteRepo}
+                        onPortFixed={onRefresh}
                       />
                     ))}
                   </div>
@@ -880,6 +881,7 @@ export function ProjectsWorkspaceView({
                         onDeployRepo={onDeployRepo}
                         onMoveRepo={handleMoveRepo}
                         onDeleteRepo={onDeleteRepo}
+                        onPortFixed={onRefresh}
                       />
                     ))}
                   </div>

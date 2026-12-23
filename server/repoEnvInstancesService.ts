@@ -1,6 +1,11 @@
 import path from 'node:path';
 import type { ManagedRepo } from './gitService.ts';
-import { buildExternalHttpUrl, getLanServerHost, getReservedHostPorts } from './networkConfig.ts';
+import {
+  buildExternalHttpUrl,
+  describeReservedPort,
+  getLanServerHost,
+  getReservedHostPorts,
+} from './networkConfig.ts';
 import { atomicWriteJson, safeReadJson, withFileLock } from './storageEngine.ts';
 import { getTemplateById } from './templates/stackTemplates.ts';
 
@@ -22,6 +27,7 @@ export interface RepoEnvironmentInstance {
   linkedDeploymentId?: string | null;
   activeSlot?: 'blue' | 'green' | null;
   deployed?: boolean;
+  portConflictReason?: string | null;
 }
 
 export interface RepoEnvironmentsMap {
@@ -112,6 +118,8 @@ function buildInstance(opts: {
   const externalUrl = buildExternalHttpUrl(opts.serverHost, effectivePort);
   const healthUrl = buildExternalHttpUrl(opts.serverHost, effectivePort, effectiveHealthPath);
 
+  const conflictService = describeReservedPort(effectivePort);
+
   return {
     environment: opts.environment,
     branch,
@@ -128,6 +136,9 @@ function buildInstance(opts: {
     linkedDeploymentId: opts.deploymentHint?.id || null,
     activeSlot: opts.deploymentHint?.activeSlot || null,
     deployed: Boolean(opts.deploymentHint),
+    portConflictReason: conflictService
+      ? `Port ${effectivePort} déjà réservé (${conflictService})`
+      : null,
   };
 }
 
@@ -222,6 +233,49 @@ export async function ensureRepoEnvironmentInstances(
       deploymentHint: prodDep,
     }),
   };
+}
+
+export async function updateRepoEnvironmentPort(
+  repoId: string,
+  environment: AppEnvironment,
+  newPort: number,
+  internalPort?: number,
+  healthPath?: string
+): Promise<void> {
+  const filePath = getRepoEnvsFilePath();
+  await withFileLock(filePath, async () => {
+    const raw = await safeReadJson<StoredRepoEnvEntry[]>(filePath, []);
+    const items = Array.isArray(raw) ? raw : [];
+    const idx = items.findIndex((i) => i.repoId === repoId);
+    const now = new Date().toISOString();
+    if (idx >= 0) {
+      const current = items[idx];
+      const next: StoredRepoEnvEntry = {
+        ...current,
+        productionPort: environment === 'production' ? newPort : current.productionPort,
+        stagingPort: environment === 'staging' ? newPort : current.stagingPort,
+        internalPort: internalPort || current.internalPort,
+        healthPath: healthPath || current.healthPath,
+        updatedAt: now,
+      };
+      await atomicWriteJson(
+        filePath,
+        items.map((item, i) => (i === idx ? next : item)),
+        { keepBackup: true }
+      );
+    } else {
+      const otherPort = newPort + 100 <= 64500 ? newPort + 100 : newPort + 1;
+      const created: StoredRepoEnvEntry = {
+        repoId,
+        productionPort: environment === 'production' ? newPort : otherPort,
+        stagingPort: environment === 'staging' ? newPort : otherPort,
+        internalPort: internalPort || 8000,
+        healthPath: healthPath || '/health',
+        updatedAt: now,
+      };
+      await atomicWriteJson(filePath, [...items, created], { keepBackup: true });
+    }
+  });
 }
 
 export async function attachEnvironmentsToRepos<

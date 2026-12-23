@@ -15,6 +15,7 @@ import {
   inspectRuntimeHardening,
   listDeployments,
   listDeployTemplates,
+  reallocateDeploymentPort,
   removeDeployment,
   rollbackBlueGreenDeploy,
   suggestNextAppPort,
@@ -128,6 +129,20 @@ export function createDeployRouter(): express.Router {
       res.json({ deployment });
     } catch (err) {
       sendSafeError(res, err, 'Rollback impossible', 400);
+    }
+  });
+
+  router.post('/api/deploy/deployments/:id/reallocate-port', async (req, res) => {
+    try {
+      const rawPort = req.body?.port ?? req.body?.preferredPort;
+      const requestedPort =
+        rawPort !== undefined && rawPort !== null && String(rawPort).trim() !== ''
+          ? Number(rawPort)
+          : undefined;
+      const result = await reallocateDeploymentPort(req.params.id, requestedPort);
+      res.json(result);
+    } catch (err) {
+      sendSafeError(res, err, 'Migration de port impossible', 400);
     }
   });
 

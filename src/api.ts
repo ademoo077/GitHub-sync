@@ -856,6 +856,19 @@ export const api = {
       { method: 'POST' }
     ),
 
+  reallocateDeploymentPort: (id: string, port?: number) =>
+    request<{
+      deployment: PlatformDeploymentRecord;
+      previousPort: number;
+      newPort: number;
+      externalUrl: string;
+      restarted: boolean;
+      message: string;
+    }>(`/api/deploy/deployments/${encodeURIComponent(id)}/reallocate-port`, {
+      method: 'POST',
+      body: JSON.stringify(port !== undefined ? { port } : {}),
+    }),
+
   removeDeployment: (id: string, options?: DeleteProjectOptions) =>
     request<DeleteProjectResult>(`/api/deploy/deployments/${encodeURIComponent(id)}`, {
       method: 'DELETE',

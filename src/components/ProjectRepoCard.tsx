@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Box,
   Check,
@@ -13,10 +14,12 @@ import {
   HardDrive,
   Monitor,
   Network,
+  RefreshCw,
   Rocket,
   Server,
   Trash2,
 } from 'lucide-react';
+import { api } from '../api';
 import type {
   AppEnvironment,
   OperatorRole,
@@ -41,6 +44,7 @@ interface ProjectRepoCardProps {
   onDeployRepo?: (detail: RepoStatusDetail) => void;
   onMoveRepo: (repoId: string, targetProjectId: string) => Promise<void>;
   onDeleteRepo: (detail: RepoStatusDetail) => void;
+  onPortFixed?: () => Promise<void>;
 }
 
 const TEMPLATE_LABELS: Record<string, string> = {
@@ -94,9 +98,12 @@ export function ProjectRepoCard({
   onDeployRepo,
   onMoveRepo,
   onDeleteRepo,
+  onPortFixed,
 }: ProjectRepoCardProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const [fixingPort, setFixingPort] = useState(false);
+  const [portFixNotice, setPortFixNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { repo } = detail;
   const isProd = activeEnv === 'production';
@@ -117,6 +124,51 @@ export function ProjectRepoCard({
       ? deployment.appPort
       : envInstance?.port || fallbackPort;
   const exposedUrl = `http://${effectiveHost}:${effectivePort}`;
+
+  const CLIENT_RESERVED_LABELS: Record<number, string> = {
+    22: 'SSH',
+    80: 'HTTP',
+    443: 'HTTPS',
+    3000: 'Plateforme SecOps',
+    4443: 'Plateforme SecOps (HTTPS)',
+    6001: 'Coolify Realtime',
+    6002: 'Coolify Terminal',
+    8000: 'Coolify',
+    8080: 'Proxy / Système',
+    8443: 'HTTPS alternatif',
+    9000: 'Service système',
+  };
+  const portConflictReason =
+    (deployment && deployment.environment === activeEnv ? deployment.portConflictReason : null) ||
+    envInstance?.portConflictReason ||
+    (CLIENT_RESERVED_LABELS[effectivePort]
+      ? `Port ${effectivePort} déjà réservé (${CLIENT_RESERVED_LABELS[effectivePort]})`
+      : null);
+  const hasPortConflict = Boolean(portConflictReason);
+
+  const handleFixPort = async () => {
+    const depId =
+      (deployment && deployment.environment === activeEnv ? deployment.id : null) ||
+      envInstance?.linkedDeploymentId ||
+      null;
+    if (!depId) return;
+    setFixingPort(true);
+    setPortFixNotice(null);
+    try {
+      const res = await api.reallocateDeploymentPort(depId);
+      setPortFixNotice({ ok: true, text: res.message });
+      if (onPortFixed) {
+        await onPortFixed();
+      }
+    } catch (err) {
+      setPortFixNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erreur lors de la migration de port.',
+      });
+    } finally {
+      setFixingPort(false);
+    }
+  };
   const envBranch =
     envInstance?.branch ||
     (isProd
@@ -257,17 +309,27 @@ export function ProjectRepoCard({
               {deployment && deployment.environment === activeEnv && (
                 <>
                   <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                  <span
-                    className={`inline-flex items-center gap-1 font-semibold font-mono tabular-nums ${
-                      isProd
-                        ? 'text-red-600 dark:text-red-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                    title={`${deployment.domain} (slot ${deployment.activeSlot})`}
-                  >
-                    <Rocket className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>{isAr ? `منشور` : `Déployé`}</span>
-                  </span>
+                  {hasPortConflict ? (
+                    <span
+                      className="inline-flex items-center gap-1 font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-400"
+                      title={portConflictReason || undefined}
+                    >
+                      <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{isAr ? 'تعارض منفذ' : 'Conflit port'}</span>
+                    </span>
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold font-mono tabular-nums ${
+                        isProd
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                      title={`${deployment.domain} (slot ${deployment.activeSlot})`}
+                    >
+                      <Rocket className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{isAr ? `منشور` : `Déployé`}</span>
+                    </span>
+                  )}
                 </>
               )}
               {pendingCount > 0 && (
@@ -315,21 +377,25 @@ export function ProjectRepoCard({
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded border normal-case tracking-normal font-medium ${
-                    isDeployed
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
+                    hasPortConflict
+                      ? 'bg-red-100 dark:bg-red-950/60 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300'
+                      : isDeployed
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
                   }`}
                 >
-                  {isDeployed
-                    ? isAr
-                      ? 'منشور'
-                      : 'Déployé'
-                    : isAr
-                      ? 'منفذ محجوز · غير منشور'
-                      : 'Port réservé · non déployé'}
+                  {hasPortConflict
+                    ? portConflictReason
+                    : isDeployed
+                      ? isAr
+                        ? 'منشور · LAN'
+                        : 'Déployé · LAN'
+                      : isAr
+                        ? 'منفذ محجوز · غير منشور'
+                        : 'Port réservé · non déployé'}
                 </span>
               </div>
-              {isDeployed ? (
+              {isDeployed && !hasPortConflict ? (
                 <a
                   href={exposedUrl}
                   target="_blank"
@@ -347,14 +413,18 @@ export function ProjectRepoCard({
                 <span
                   dir="ltr"
                   title={
-                    isAr
-                      ? 'سيصبح هذا الرابط نشطًا بعد نشر التطبيق على الخادم (لتجنّب تعارض المنفذ 8000 مع Coolify)'
-                      : "Cette adresse deviendra active après le déploiement sur le serveur (hors port 8000 réservé à Coolify)."
+                    hasPortConflict
+                      ? portConflictReason || undefined
+                      : isAr
+                        ? 'سيصبح هذا الرابط نشطًا بعد نشر التطبيق على الخادم (لتجنّب تعارض المنفذ 8000 مع Coolify)'
+                        : "Cette adresse deviendra active après le déploiement sur le serveur (hors port 8000 réservé à Coolify)."
                   }
                   className={`block text-xs font-mono font-semibold truncate ${
-                    isProd
-                      ? 'text-red-700/80 dark:text-red-300/80'
-                      : 'text-emerald-700/80 dark:text-emerald-300/80'
+                    hasPortConflict
+                      ? 'line-through text-red-600/80 dark:text-red-400/80'
+                      : isProd
+                        ? 'text-red-700/80 dark:text-red-300/80'
+                        : 'text-emerald-700/80 dark:text-emerald-300/80'
                   }`}
                 >
                   {exposedUrl}
@@ -363,6 +433,25 @@ export function ProjectRepoCard({
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {hasPortConflict && (deployment || envInstance?.linkedDeploymentId) && canMutate && (
+              <button
+                type="button"
+                disabled={fixingPort}
+                onClick={() => void handleFixPort()}
+                className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3 h-3 ${fixingPort ? 'animate-spin' : ''}`} />
+                <span>
+                  {fixingPort
+                    ? isAr
+                      ? 'جارٍ الإصلاح...'
+                      : 'Migration...'
+                    : isAr
+                      ? 'إصلاح المنفذ'
+                      : 'Corriger le port'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void copyText('url', exposedUrl)}
@@ -376,7 +465,7 @@ export function ProjectRepoCard({
                 <Copy className="w-3.5 h-3.5" />
               )}
             </button>
-            {isDeployed && (
+            {isDeployed && !hasPortConflict && (
               <a
                 href={exposedUrl}
                 target="_blank"
@@ -390,6 +479,18 @@ export function ProjectRepoCard({
             )}
           </div>
         </div>
+
+        {portFixNotice && (
+          <div
+            className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium ${
+              portFixNotice.ok
+                ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {portFixNotice.text}
+          </div>
+        )}
 
         {/* Isolated Container & Network strip */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 px-0.5">

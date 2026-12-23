@@ -272,6 +272,7 @@ export type AppEnvironment = 'staging' | 'production';
 export interface LanNetworkInfo {
   serverHost: string;
   subnet: string;
+  appBindHost?: string;
   reservedPorts?: number[];
 }
 
@@ -291,6 +292,7 @@ export interface RepoEnvironmentInstance {
   linkedDeploymentId?: string | null;
   activeSlot?: 'blue' | 'green' | null;
   deployed?: boolean;
+  portConflictReason?: string | null;
 }
 
 export interface RepoEnvironmentsMap {
@@ -808,6 +810,7 @@ export interface PlatformDeploymentRecord {
   backupTargetIds: string[];
   platformMonitorId: string | null;
   platformMonitorNote: string;
+  portConflictReason?: string | null;
   githubRepoUrl?: string | null;
   lastSteps: BlueGreenStep[];
 }
